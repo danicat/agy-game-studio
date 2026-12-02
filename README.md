@@ -121,3 +121,13 @@ DISCLAIMER: I AM NOT A GAME DEVELOPER.
 <img src="assets/chibi_dani_oops.png" alt="Chibi Dani Oops" width="280" />
 
 Built by [Daniela Petruzalek](https://linkedin.com/in/petruzalek), Developer Relations Engineer at Google. Licensed under Apache-2.0. This is not an officially supported Google product.
+
+---
+
+<p align="center">
+  <a href="https://github.com/danicat/agy-paint-studio">← Paint Studio</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/danicat/speedgrapher">Speedgrapher →</a>
+</p>
