@@ -15,7 +15,7 @@
  */
 
 /**
- * Bespoke 24x24, 1.75px-stroke monochrome vector icons for Game Dev Studio.
+ * Bespoke 24x24, 1.75px-stroke monochrome vector icons for Game Studio.
  * Zero OS emojis are used anywhere in studio chrome, tooltips, modals, or toasts.
  */
 function svg(body: string, cls = 'ui-icon'): string {

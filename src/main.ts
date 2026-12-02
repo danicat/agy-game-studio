@@ -33,7 +33,7 @@ async function syncPlaytestSession(ui: PlaytestStudioUI): Promise<void> {
 
 async function initGameStudio(): Promise<void> {
   try {
-    document.title = 'Game Dev Studio';
+    document.title = 'Game Studio';
     document.body.classList.add('studio-container');
 
     const appRootEl = document.getElementById('app-root');
@@ -45,7 +45,7 @@ async function initGameStudio(): Promise<void> {
 
     if (!appRootEl || !headerEl || !annotationBarEl || !viewportEl || !bugBarEl) {
       throw new Error(
-        'Required DOM containers not found for Game Dev Studio. Missing: ' +
+        'Required DOM containers not found for Game Studio. Missing: ' +
           [
             !appRootEl && '#app-root',
             !headerEl && '#header-bar',
@@ -101,8 +101,8 @@ async function initGameStudio(): Promise<void> {
       await syncPlaytestSession(ui);
     }
   } catch (err: unknown) {
-    console.error('[Game Dev Studio] Initialization error:', err);
-    StudioNotifier.fatal('Game Dev Studio Initialization Failed', err);
+    console.error('[Game Studio] Initialization error:', err);
+    StudioNotifier.fatal('Game Studio Initialization Failed', err);
   }
 }
 
@@ -113,11 +113,11 @@ if (document.readyState === 'loading') {
 }
 
 window.addEventListener('error', (event) => {
-  console.error('[Game Dev Studio] Uncaught Window Error:', event);
+  console.error('[Game Studio] Uncaught Window Error:', event);
   StudioNotifier.fatal('Uncaught Runtime Error', event.error || event.message);
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-  console.error('[Game Dev Studio] Unhandled Promise Rejection:', event);
+  console.error('[Game Studio] Unhandled Promise Rejection:', event);
   StudioNotifier.fatal('Unhandled Promise Rejection', event.reason);
 });

@@ -1,12 +1,12 @@
 <p align="left">
-  <img src="assets/logo.svg" alt="Game Dev Studio logo" width="64" height="64" />
+  <img src="assets/logo.svg" alt="Game Studio logo" width="64" height="64" />
 </p>
 
-# Game Dev Studio (`agy-game-studio`)
+# Game Studio (`agy-game-studio`)
 
-**Game Dev Studio** (`v0.6.0`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 8 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
+**Game Studio** (`v0.6.0`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 8 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
 
-![Game Dev Studio running Neon Bastion at 60 FPS](assets/playtest-studio-live.png)
+![Game Studio running Neon Bastion at 60 FPS](assets/playtest-studio-live.png)
 
 ## Install and quickstart
 
@@ -40,8 +40,8 @@ ln -s "$(pwd)" ~/.gemini/config/plugins/agy-game-studio
 ### Enable and launch
 
 1. Restart Antigravity once after installing a new plugin folder.
-2. Turn on **Game Dev Studio** under **Customizations -> Installed** (or run `agy plugin enable agy-game-studio`).
-3. Open **Game Dev Studio** from the Side Pane `+` menu or call `open_playtest` in chat.
+2. Turn on **Game Studio** under **Customizations -> Installed** (or run `agy plugin enable agy-game-studio`).
+3. Open **Game Studio** from the Side Pane `+` menu or call `open_playtest` in chat.
 
 Run `./scripts/check_env.sh` to check Go, `wasm_exec.js`, and AI auth.
 

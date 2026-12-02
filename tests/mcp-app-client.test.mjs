@@ -35,7 +35,7 @@ test('Single-file MCP App and runner HTML bundles meet Antigravity CSP constrain
   assert.doesNotMatch(html, /<script[^>]+src=["']\//i, 'Must not reference external root scripts');
   assert.doesNotMatch(html, /<link[^>]+rel=["']stylesheet["'][^>]+href=["']\//i, 'Must not reference external root CSS');
   assert.doesNotMatch(html, /\/preload\.js/i, 'Must not reference legacy sidecar /preload.js');
-  assert.match(html, /Game Dev Studio/, 'Expected Game Dev Studio title in bundled HTML');
+  assert.match(html, /Game Studio/, 'Expected Game Studio title in bundled HTML');
 
   const runnerHtmlPath = path.join(repoRoot, 'mcp', 'playtest', 'assets', 'runner.html');
   assert.ok(fs.existsSync(runnerHtmlPath), `Expected singlefile runner bundle at ${runnerHtmlPath}`);
@@ -398,7 +398,7 @@ test('formatCaptureMessage, formatBuildErrorMessage, and formatStudioErrorMessag
       consoleLogs: ['[00:01.000] [LOG] Level 1 started'],
     }
   );
-  assert.ok(mp4Msg.startsWith('[Game Dev Studio · DVR MP4]\nplayer clips through wall\n\n'));
+  assert.ok(mp4Msg.startsWith('[Game Studio · DVR MP4]\nplayer clips through wall\n\n'));
   assert.ok(mp4Msg.includes('File: /tmp/playtest-clip-123.mp4'));
   assert.ok(mp4Msg.includes('Resource: playtest://captures/0123456789abcdef0123456789abcdef/playtest-clip-123.mp4'));
   assert.ok(mp4Msg.includes('Target: 1280x720 MP4 (1800f @ 60fps (30.00s DVR + AAC audio -> live (0.0s))) · pkg ./cmd/game'));
@@ -422,7 +422,7 @@ test('formatCaptureMessage, formatBuildErrorMessage, and formatStudioErrorMessag
       frameOffset: '-2.40s',
     }
   );
-  assert.ok(frameMsg.startsWith('[Game Dev Studio · Playtest Frame]\n\nFile: /tmp/playtest-bug-456.png'));
+  assert.ok(frameMsg.startsWith('[Game Studio · Playtest Frame]\n\nFile: /tmp/playtest-bug-456.png'));
   assert.ok(frameMsg.includes('Target: 640x360 PNG (-2.40s) · pkg .'));
   assert.doesNotMatch(frameMsg, /^###|\*\*|```|`/m);
 
@@ -432,7 +432,7 @@ test('formatCaptureMessage, formatBuildErrorMessage, and formatStudioErrorMessag
     note: 'broke after physics refactor',
     buildError: './main.go:12:4: undefined: playerSpeed',
   });
-  assert.ok(buildMsg.startsWith('[Game Dev Studio · Build Error]\nbroke after physics refactor\n\n'));
+  assert.ok(buildMsg.startsWith('[Game Studio · Build Error]\nbroke after physics refactor\n\n'));
   assert.ok(buildMsg.includes('Target: Go WASM · pkg ./cmd/game'));
   assert.ok(buildMsg.includes('Workspace: /tmp/mygame'));
   assert.ok(buildMsg.includes('Context:\n./main.go:12:4: undefined: playerSpeed'));
@@ -443,7 +443,7 @@ test('formatCaptureMessage, formatBuildErrorMessage, and formatStudioErrorMessag
     errorTitle: 'Audio Error',
     errorDetail: 'AudioContext failed to resume',
   });
-  assert.ok(studioMsg.startsWith('[Game Dev Studio · Studio Error]\nAudio Error\n\nWorkspace: /tmp/mygame'));
+  assert.ok(studioMsg.startsWith('[Game Studio · Studio Error]\nAudio Error\n\nWorkspace: /tmp/mygame'));
   assert.ok(studioMsg.includes('Context:\nAudioContext failed to resume'));
   assert.doesNotMatch(studioMsg, /^###|\*\*|```|`/m, 'Plain-text studio error must not contain raw Markdown syntax');
 });

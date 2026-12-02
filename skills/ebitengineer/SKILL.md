@@ -25,7 +25,7 @@ Genre-agnostic engineering guidelines for building modular, high-performance, cr
 Activate this skill whenever:
 - Designing or implementing 2D game architecture, scene flow, camera systems, or rendering pipelines in Go.
 - Working with Ebitengine interfaces (`ebiten.Game`), state machines, input management, baked asset embedding (`//go:embed`), sprite animation controllers, audio streams, Kage shaders, or `ebiten/v2/text/v2` typography.
-- Compiling games to native desktop and WebAssembly (`GOOS=js GOARCH=wasm`), optimizing cycle timing, synchronizing WASM audio, persisting saves, playtesting in the Game Dev Studio Side Pane (`open_playtest`), or writing unit tests for Go game components.
+- Compiling games to native desktop and WebAssembly (`GOOS=js GOARCH=wasm`), optimizing cycle timing, synchronizing WASM audio, persisting saves, playtesting in the Game Studio Side Pane (`open_playtest`), or writing unit tests for Go game components.
 
 ---
 
@@ -104,7 +104,7 @@ Create a single `audio.NewContext(44100)` for the entire game process. Ebitengin
 - Enforce a per-cue cooldown (such as `40ms` to `80ms`) on rapid SFX triggers to prevent voice stacking clipping.
 
 ### 3. Dual-target CLI build verification and Playtest Studio
-Always verify both the unit test suite and the WebAssembly compilation target before opening Game Dev Studio:
+Always verify both the unit test suite and the WebAssembly compilation target before opening Game Studio:
 
 ```bash
 go test ./...

@@ -4,7 +4,7 @@ This folder contains environment check and release installer scripts for this re
 
 ## `check_env.sh`
 
-Checks that your local machine has the tools needed to build Ebitengine WASM games, compile the Go MCP server, and run Game Dev Studio:
+Checks that your local machine has the tools needed to build Ebitengine WASM games, compile the Go MCP server, and run Game Studio:
 
 ```bash
 ./scripts/check_env.sh

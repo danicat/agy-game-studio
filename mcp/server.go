@@ -263,15 +263,15 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 		},
 		"com.google.antigravity/ui": map[string]any{
 			"entrypoints": []map[string]any{
-				{"type": "aux_pane", "title": "Game Dev Studio"},
+				{"type": "aux_pane", "title": "Game Studio"},
 			},
 		},
 	}
 
 	server.AddResource(&mcp.Resource{
 		URI:         playtestAppURI,
-		Name:        "Game Dev Studio Playtest UI",
-		Title:       "Game Dev Studio Playtest",
+		Name:        "Game Studio Playtest UI",
+		Title:       "Game Studio Playtest",
 		Description: "Interactive 60 FPS Ebitengine WASM Playtest UI with configurable DVR scrubber and bug annotation canvas",
 		MIMEType:    playtestAppMime,
 		Meta:        appUIMeta,
@@ -296,7 +296,7 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 		URITemplate: playtestCapturePattern,
 		Name:        "Playtest Bug Capture",
 		Title:       "Playtest Screenshot or Configurable DVR MP4 Capture",
-		Description: "Annotated PNG frame or configurable DVR H.264 MP4 video saved from Game Dev Studio Playtest",
+		Description: "Annotated PNG frame or configurable DVR H.264 MP4 video saved from Game Studio Playtest",
 	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		parsed, err := url.Parse(req.Params.URI)
 		if err != nil || parsed.Scheme != "playtest" || parsed.Host != "captures" {
@@ -387,8 +387,8 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "open_playtest",
-		Title:       "Game Dev Studio",
-		Description: "Open or update the Game Dev Studio 60 FPS Ebitengine WASM Playtest UI pane with optional project path and auto-build",
+		Title:       "Game Studio",
+		Description: "Open or update the Game Studio 60 FPS Ebitengine WASM Playtest UI pane with optional project path and auto-build",
 		Meta:        playtestEntryMeta,
 	}, makeOpenPlaytestHandler(playtestSvc))
 
@@ -745,9 +745,9 @@ func makeOpenPlaytestHandler(svc *playtest.Service) mcp.ToolHandlerFor[OpenPlayt
 			out.HasGoMod = info.HasGoMod
 		}
 
-		summary := "Opened Game Dev Studio Playtest UI."
+		summary := "Opened Game Studio Playtest UI."
 		if out.Workspace != "" {
-			summary = fmt.Sprintf("Opened Game Dev Studio Playtest UI for %s (%s).", out.Workspace, out.Pkg)
+			summary = fmt.Sprintf("Opened Game Studio Playtest UI for %s (%s).", out.Workspace, out.Pkg)
 		}
 
 		return &mcp.CallToolResult{

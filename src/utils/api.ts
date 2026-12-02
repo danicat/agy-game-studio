@@ -261,7 +261,7 @@ export function formatCaptureMessage(
   const workspace = params.workspace || getWorkspacePath() || '.';
   const pkg = params.pkg || '.';
 
-  const lines: string[] = [`[Game Dev Studio · ${kind}]`];
+  const lines: string[] = [`[Game Studio · ${kind}]`];
   if (params.note && params.note.trim()) {
     lines.push(params.note.trim());
   }
@@ -460,8 +460,8 @@ export async function downloadCaptureFile(
   const saved = await saveCapture(params);
   const defaultDesc =
     saved.mimeType === 'video/mp4'
-      ? 'Playtest DVR MP4 capture from Game Dev Studio'
-      : 'Playtest screenshot capture from Game Dev Studio';
+      ? 'Playtest DVR MP4 capture from Game Studio'
+      : 'Playtest screenshot capture from Game Studio';
   const result = await downloadPlaytestFile([
     {
       type: 'resource_link',
@@ -485,8 +485,8 @@ export async function attachBugToChat(params: SendBugToChatParams): Promise<Send
   const summary = formatCaptureMessage(saved, params);
   const defaultDesc =
     saved.mimeType === 'video/mp4'
-      ? 'Playtest DVR MP4 attached from Game Dev Studio'
-      : 'Playtest screenshot attached from Game Dev Studio';
+      ? 'Playtest DVR MP4 attached from Game Studio'
+      : 'Playtest screenshot attached from Game Studio';
   await attachPlaytestContext(summary, {
     type: 'resource_link',
     uri: saved.resourceUri,
@@ -506,7 +506,7 @@ export async function attachBugToChat(params: SendBugToChatParams): Promise<Send
 export function formatBuildErrorMessage(params: SendBuildErrorToChatParams): string {
   const workspace = params.workspace || getWorkspacePath() || '.';
   const pkg = params.pkg || '.';
-  const lines: string[] = ['[Game Dev Studio · Build Error]'];
+  const lines: string[] = ['[Game Studio · Build Error]'];
   if (params.note && params.note.trim()) {
     lines.push(params.note.trim());
   }
@@ -542,11 +542,11 @@ export async function attachBuildErrorToChat(
 }
 
 export function formatStudioErrorMessage(params: SendStudioErrorToChatParams): string {
-  const errorTitle = params.errorTitle.trim() || 'Game Dev Studio Error';
+  const errorTitle = params.errorTitle.trim() || 'Game Studio Error';
   const detail = (params.errorDetail && params.errorDetail.trim()) || errorTitle;
   const workspace = params.workspace || getWorkspacePath() || '.';
   return [
-    '[Game Dev Studio · Studio Error]',
+    '[Game Studio · Studio Error]',
     errorTitle,
     '',
     `Workspace: ${workspace}`,

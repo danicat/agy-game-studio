@@ -216,7 +216,7 @@ export class StudioNotifier {
   }
 
   public static error(message: string, detail?: string): void {
-    console.error('[Game Dev Studio Error]', {
+    console.error('[Game Studio Error]', {
       timestamp: new Date().toISOString(),
       message,
       detail: detail || '',
@@ -226,7 +226,7 @@ export class StudioNotifier {
   }
 
   public static fatal(title: string, error: unknown, context?: string): void {
-    console.error('[Game Dev Studio FATAL]', title, error, context ?? '');
+    console.error('[Game Studio FATAL]', title, error, context ?? '');
     const existing = document.getElementById('fatal-error-overlay');
     if (existing) {
       existing.remove();
@@ -254,7 +254,7 @@ export class StudioNotifier {
       <div class="fatal-dialog">
         <div class="fatal-icon-wrap">${ICONS.alert}</div>
         <h2 class="fatal-title"></h2>
-        <p class="fatal-desc">A critical error occurred in Game Dev Studio. Failed fast with diagnostics:</p>
+        <p class="fatal-desc">A critical error occurred in Game Studio. Failed fast with diagnostics:</p>
         <pre class="fatal-pre"></pre>
         <div class="fatal-actions">
           ${this.canSendErrorToChat() ? `<button type="button" class="btn btn-sm btn-primary" id="fatal-send-agent-btn">${ICONS.sendUp}<span>Send to Agent</span></button>` : ''}
@@ -898,7 +898,7 @@ export class PlaytestStudioUI {
           class="brand-home-btn"
           data-tip="Return to Ready Card"
           data-axis="bottom"
-          aria-label="Game Dev Studio Home"
+          aria-label="Game Studio Home"
         >
           ${renderBrandLogoSvg(20, 'hdr')}
           <span class="brand-wordmark hide-narrow">Game Studio</span>

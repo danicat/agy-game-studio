@@ -135,7 +135,7 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
     <div class="dialog-header">
       <div class="dialog-title" id="studio-settings-title">
         ${renderBrandLogoSvg(18, 'set')}
-        <span>Game Dev Studio Settings</span>
+        <span>Game Studio Settings</span>
       </div>
       <button type="button" class="icon-btn" id="btn-settings-close" aria-label="Close settings">
         ${ICONS.close}

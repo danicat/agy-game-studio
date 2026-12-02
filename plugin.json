@@ -1,8 +1,8 @@
 {
   "name": "agy-game-studio",
-  "displayName": "Game Dev Studio",
+  "displayName": "Game Studio",
   "version": "0.6.0",
-  "description": "Unified 2D game development plugin for Google Antigravity, Go, and Ebitengine bundling 8 skills (vibe-game-developer, game-design, ebitengineer, sprite-design, procedural-sfx, procedural-music, nano-banana, lyria), a Go MCP server (sound_presets, music_synthesize, music_validate, sfx_synthesize, sprite_inspect, sprite_compile, sprite_normalize, sprite_extract_palette, image_generate, music_generate, open_playtest), and the Game Dev Studio 60 FPS WASM Playtest MCP App (with native 60 FPS DVR MP4 bug recording).",
+  "description": "Unified 2D game development plugin for Google Antigravity, Go, and Ebitengine bundling 8 skills (vibe-game-developer, game-design, ebitengineer, sprite-design, procedural-sfx, procedural-music, nano-banana, lyria), a Go MCP server (sound_presets, music_synthesize, music_validate, sfx_synthesize, sprite_inspect, sprite_compile, sprite_normalize, sprite_extract_palette, image_generate, music_generate, open_playtest), and the Game Studio 60 FPS WASM Playtest MCP App (with native 60 FPS DVR MP4 bug recording).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Design and build an Ebitengine 2D game in Go, then use open_playtest to run it at 60 FPS and capture a DVR MP4 video bug report",
