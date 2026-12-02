@@ -14,10 +14,11 @@
  See the License for the specific language governing permissions and
  limitations under the License.
 -->
-<html lang="en" class="dark">
+<html lang="en" data-theme-source="host">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Game Dev Studio</title>
   <link
     rel="icon"
@@ -25,22 +26,28 @@
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366f1' stroke-width='2'%3E%3Crect x='2' y='6' width='20' height='12' rx='3'/%3E%3Cpath d='M6 12h4m-2-2v4'/%3E%3Ccircle cx='15' cy='11' r='1' fill='%236366f1'/%3E%3Ccircle cx='17' cy='13' r='1' fill='%236366f1'/%3E%3C/svg%3E"
   />
 </head>
-<body class="studio-container studio-mode-full">
-  <div id="app" class="studio-container studio-mode-full">
-    <div id="app-root" class="studio-container studio-mode-full">
-      <!-- Top Header Bar -->
-      <header id="header-bar" class="playtest-header"></header>
+<body class="studio-container">
+  <div id="app">
+    <div id="app-root">
+      <!-- Zone 1: Top Header Bar (40px single row) -->
+      <header id="header-bar" class="zone-top"></header>
 
-      <!-- Contextual Pause & DVR Annotation Bar (visible when Paused) -->
-      <div id="annotation-bar" class="annotation-bar hidden"></div>
+      <!-- Zone 2: Progressive DVR & Annotation Strip (34px, hidden during live gameplay) -->
+      <div id="annotation-bar" class="zone-strip hidden"></div>
 
-      <!-- Center Game & QA Viewport -->
-      <main id="viewport-container" class="viewport-container"></main>
+      <!-- Zone 3: Unoccluded 60 FPS Game & QA Stage -->
+      <main id="viewport-container" class="zone-stage"></main>
 
-      <!-- Bottom Visual Bug Report Bar -->
-      <footer id="bug-report-bar" class="bug-report-bar"></footer>
+      <!-- Zone 4: Unified Bottom Agent Dock -->
+      <footer id="bug-report-bar" class="zone-dock"></footer>
     </div>
   </div>
+
+  <!-- Single-layer perpendicular floating tooltip -->
+  <div id="floating-tip" role="tooltip" aria-hidden="true"></div>
+
+  <!-- Persistent top-right status live region for toasts -->
+  <div id="toast-live-region" class="notification-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

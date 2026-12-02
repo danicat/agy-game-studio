@@ -11,7 +11,7 @@ metadata:
   category: game-dev
   tags: "bgm, music, ym2612, chiptune, synthesis, ebitengine"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.4.0"
+  version: "0.6.0"
 ---
 
 # Procedural music: Original composition guide and dual-engine DSL

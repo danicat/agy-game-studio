@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
 	"google.golang.org/genai"
 	"google.golang.org/genai/interactions/models/apierrors"
@@ -80,10 +81,24 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// NewClient initializes a Google Gen AI client using either Vertex AI / Gemini
-// Enterprise Application Default Credentials (genai.BackendEnterprise) or a
-// Gemini Developer API key (genai.BackendGeminiAPI), failing fast if missing.
-func NewClient(ctx context.Context, opts AuthOptions) (*genai.Client, error) {
+// AuthStatus describes read-only runtime AI credential status resolved through the exact same
+// path as NewClient (never returning secret API key values).
+type AuthStatus struct {
+	Mode       string
+	Configured bool
+	Detail     string
+}
+
+type resolvedAuth struct {
+	useEnterprise bool
+	apiKey        string
+	project       string
+	location      string
+	creds         *auth.Credentials
+	err           error
+}
+
+func resolveRuntimeAuth(ctx context.Context, opts AuthOptions) resolvedAuth {
 	apiKey := firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
 	envEnterprise := isTruthyEnv(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE"))
 	envVertex := isTruthyEnv(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI"))
@@ -104,7 +119,12 @@ func NewClient(ctx context.Context, opts AuthOptions) (*genai.Client, error) {
 			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("failed to load Google Cloud Application Default Credentials for Vertex AI / Gemini Enterprise: %w\n\n%s", err, authRemediationMessage)
+			return resolvedAuth{
+				useEnterprise: true,
+				project:       project,
+				location:      location,
+				err:           fmt.Errorf("failed to load Google Cloud Application Default Credentials for Vertex AI / Gemini Enterprise: %w\n\n%s", err, authRemediationMessage),
+			}
 		}
 		if project == "" {
 			if adcProject, projErr := creds.ProjectID(ctx); projErr == nil && strings.TrimSpace(adcProject) != "" {
@@ -114,24 +134,90 @@ func NewClient(ctx context.Context, opts AuthOptions) (*genai.Client, error) {
 			}
 		}
 		if project == "" {
-			return nil, fmt.Errorf("no GCP Project ID found for Vertex AI / Gemini Enterprise (pass project or set GOOGLE_CLOUD_PROJECT)\n\n%s", authRemediationMessage)
+			return resolvedAuth{
+				useEnterprise: true,
+				location:      location,
+				creds:         creds,
+				err:           fmt.Errorf("no GCP Project ID found for Vertex AI / Gemini Enterprise (pass project or set GOOGLE_CLOUD_PROJECT)\n\n%s", authRemediationMessage),
+			}
 		}
-
-		return genai.NewClient(ctx, &genai.ClientConfig{
-			Backend:     genai.BackendEnterprise,
-			Project:     project,
-			Location:    location,
-			Credentials: creds,
-		})
+		return resolvedAuth{
+			useEnterprise: true,
+			project:       project,
+			location:      location,
+			creds:         creds,
+		}
 	}
 
 	if apiKey == "" {
-		return nil, fmt.Errorf("GEMINI_API_KEY environment variable is not set and Vertex AI / Gemini Enterprise credentials (GOOGLE_CLOUD_PROJECT / ADC) are not configured\n\n%s", authRemediationMessage)
+		return resolvedAuth{
+			err: fmt.Errorf("GEMINI_API_KEY environment variable is not set and Vertex AI / Gemini Enterprise credentials (GOOGLE_CLOUD_PROJECT / ADC) are not configured\n\n%s", authRemediationMessage),
+		}
 	}
 
+	return resolvedAuth{
+		apiKey: apiKey,
+	}
+}
+
+// InspectAuthStatus resolves read-only AI credential readiness using the exact same resolver as
+// image_generate and music_generate without exposing raw API keys.
+func InspectAuthStatus(ctx context.Context) AuthStatus {
+	res := resolveRuntimeAuth(ctx, AuthOptions{})
+	if res.useEnterprise {
+		if res.err == nil && res.project != "" {
+			return AuthStatus{
+				Mode:       "Vertex AI",
+				Configured: true,
+				Detail:     fmt.Sprintf("Connected to project %s (%s). Managed by your system environment.", res.project, res.location),
+			}
+		}
+		if res.creds != nil && res.project == "" {
+			return AuthStatus{
+				Mode:       "Missing project",
+				Configured: false,
+				Detail:     "Sign-in detected, but no Google Cloud project is set. Set GOOGLE_CLOUD_PROJECT to generate AI art and music.",
+			}
+		}
+		return AuthStatus{
+			Mode:       "Not signed in",
+			Configured: false,
+			Detail:     "Run gcloud auth application-default login or set GEMINI_API_KEY in your environment to generate AI art and music.",
+		}
+	}
+	if res.err == nil && res.apiKey != "" {
+		return AuthStatus{
+			Mode:       "Gemini API key",
+			Configured: true,
+			Detail:     "API key found in your system environment. Key value is kept private.",
+		}
+	}
+	return AuthStatus{
+		Mode:       "Offline only",
+		Configured: false,
+		Detail:     "Playtest and procedural assets work offline. Add a Gemini API key or Google Cloud sign-in to generate AI art and music.",
+	}
+}
+
+// NewClient initializes a Google Gen AI client using either Vertex AI / Gemini
+// Enterprise Application Default Credentials (genai.BackendEnterprise) or a
+// Gemini Developer API key (genai.BackendGeminiAPI), failing fast if missing.
+func NewClient(ctx context.Context, opts AuthOptions) (*genai.Client, error) {
+	res := resolveRuntimeAuth(ctx, opts)
+	if res.err != nil {
+		return nil, res.err
+	}
+	if res.useEnterprise {
+		return genai.NewClient(ctx, &genai.ClientConfig{
+			Backend:     genai.BackendEnterprise,
+			Project:     res.project,
+			Location:    res.location,
+			Credentials: res.creds,
+		})
+	}
 	return genai.NewClient(ctx, &genai.ClientConfig{
 		Backend: genai.BackendGeminiAPI,
-		APIKey:  apiKey,
+		APIKey:  res.apiKey,
 	})
 }
 

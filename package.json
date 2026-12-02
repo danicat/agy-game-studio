@@ -1,10 +1,9 @@
 {
   "name": "agy-game-studio",
   "displayName": "Game Dev Studio",
-  "version": "0.4.0",
-  "description": "Unified Antigravity 2D game development plugin for Go and Ebitengine with 9 bundled skills, a 10-tool Go MCP server, and the Game Dev Studio 60 FPS WASM Playtest UI.",
+  "version": "0.6.0",
+  "description": "Unified Antigravity 2D game development plugin for Go and Ebitengine with 8 bundled skills, a Go MCP server, and the Game Dev Studio 60 FPS WASM Playtest MCP App.",
   "type": "module",
-  "main": "sidecars/studio/main.mjs",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/danicat/agy-game-studio.git"
@@ -14,20 +13,20 @@
     "url": "https://github.com/danicat/agy-game-studio/issues"
   },
   "scripts": {
-    "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "start": "node sidecars/studio/main.mjs",
+    "build": "npm run build:mcp:ui",
+    "build:mcp:ui": "tsc --noEmit && vite build --config vite.mcp.config.ts && vite build --config vite.runner.config.ts",
+    "build:mcp": "npm run build:mcp:ui && go build -C mcp -o ../bin/agy-game-studio-mcp .",
     "test": "node --test tests/*.test.mjs"
   },
   "keywords": [
     "antigravity",
     "plugin",
-    "sidecar",
-    "ui-extension",
+    "mcp",
+    "mcp-app",
     "ebitengine",
     "game-dev-studio",
+    "playtest",
     "procedural-audio",
     "procedural-music",
     "procedural-sfx",
@@ -38,7 +37,6 @@
     "audio",
     "gamedev",
     "gemini",
-    "mcp",
     "lyria",
     "nano-banana",
     "aseprite",
@@ -47,7 +45,10 @@
   "author": "Daniela Petruzalek <daniela@danicat.dev> (https://danicat.dev)",
   "license": "Apache-2.0",
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "mp4-muxer": "^5.2.2",
     "typescript": "^5.8.0",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

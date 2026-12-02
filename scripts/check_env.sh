@@ -27,7 +27,7 @@ Usage: $(basename "$0")
 Validates local environment prerequisites for Antigravity 2D Game Studio:
   - go (Go 1.26+ compiler for WASM builds and the bundled MCP engine server)
   - wasm_exec.js (Go WebAssembly runtime support in GOROOT)
-  - node (Node.js runtime for studio sidecar and MCP launcher)
+  - node (Node.js runtime for building the Playtest MCP App single-file UI)
   - godoctor (Optional/Recommended: Go verification, linting, and mutation testing)
   - kungfu (Optional/Recommended: On-demand agent skills gateway)
   - gemini auth (Optional: Gemini API or Vertex AI / Gemini Enterprise credentials for image_generate and music_generate)
@@ -114,7 +114,7 @@ else
     "Install Go 1.26+ first"
 fi
 
-# 3. Check Node.js (for Studio Sidecars and MCP Launcher)
+# 3. Check Node.js (for Playtest MCP App UI build)
 if command -v node >/dev/null 2>&1; then
   NODE_VER="$(node --version 2>&1 | head -n1)"
   record_row "node" "PASS" "Node.js ${NODE_VER}"

@@ -1,0 +1,204 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package playtest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DefaultDvrDurationSec = 30
+	MinDvrDurationSec     = 5
+	MaxDvrDurationSec     = 120
+	DefaultTheme          = "host"
+)
+
+// ClampDvrDurationSec normalizes a DVR buffer duration in seconds into [MinDvrDurationSec, MaxDvrDurationSec], defaulting non-positive values to DefaultDvrDurationSec.
+func ClampDvrDurationSec(sec int) int {
+	if sec <= 0 {
+		return DefaultDvrDurationSec
+	}
+	if sec < MinDvrDurationSec {
+		return MinDvrDurationSec
+	}
+	if sec > MaxDvrDurationSec {
+		return MaxDvrDurationSec
+	}
+	return sec
+}
+
+// NormalizeTheme normalizes the UI appearance preference into "host", "light", or "dark".
+func NormalizeTheme(theme string) string {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	default:
+		return DefaultTheme
+	}
+}
+
+// EnvStatus summarizes read-only Layer 1 host environment configuration for the Settings dialog.
+// Secret values (such as API keys) are never populated or returned.
+type EnvStatus struct {
+	GenAIMode       string `json:"genAiMode"`
+	GenAIConfigured bool   `json:"genAiConfigured"`
+	GenAIDetail     string `json:"genAiDetail"`
+	GoToolchain     string `json:"goToolchain"`
+	WasmReady       bool   `json:"wasmReady"`
+}
+
+// InspectGoToolchain verifies Go WASM compiler readiness for the read-only Settings status card.
+func InspectGoToolchain(ctx context.Context) (goToolchain string, wasmReady bool) {
+	goCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return "Go not found", false
+	}
+
+	out, err := exec.CommandContext(goCtx, goBin, "env", "GOVERSION", "GOROOT").Output()
+	if err != nil {
+		return "Go check failed", false
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	goVer := "Go"
+	goRoot := ""
+	if len(lines) >= 1 && strings.TrimSpace(lines[0]) != "" {
+		goVer = strings.TrimSpace(lines[0])
+	}
+	if len(lines) >= 2 {
+		goRoot = strings.TrimSpace(lines[1])
+	}
+
+	if goRoot != "" {
+		for _, candidate := range []string{
+			filepath.Join(goRoot, "lib", "wasm", "wasm_exec.js"),
+			filepath.Join(goRoot, "misc", "wasm", "wasm_exec.js"),
+		} {
+			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+				return goVer, true
+			}
+		}
+	}
+	return fmt.Sprintf("%s (missing WebAssembly runtime)", goVer), false
+}
+
+// PersistedState holds eagerly persisted Playtest preferences because MCP App iframes have no localStorage.
+type PersistedState struct {
+	LastWorkspace  string `json:"lastWorkspace"`
+	LastPkg        string `json:"lastPkg"`
+	Muted          bool   `json:"muted"`
+	DvrDurationSec int    `json:"dvrDurationSec,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+}
+
+type stateStore struct {
+	mu       sync.RWMutex
+	filePath string
+	state    PersistedState
+}
+
+func newStateStore(dataDir string) (*stateStore, error) {
+	if dataDir == "" {
+		return nil, fmt.Errorf("dataDir is required for playtest state store")
+	}
+	fp := filepath.Join(dataDir, "playtest-state.json")
+	st := PersistedState{
+		LastPkg:        ".",
+		DvrDurationSec: DefaultDvrDurationSec,
+		Theme:          DefaultTheme,
+	}
+
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read playtest state %q: %w", fp, err)
+		}
+		return &stateStore{filePath: fp, state: st}, nil
+	}
+
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return nil, fmt.Errorf("decode corrupt playtest state %q: %w", fp, err)
+		}
+		if st.LastPkg == "" {
+			st.LastPkg = "."
+		}
+		st.DvrDurationSec = ClampDvrDurationSec(st.DvrDurationSec)
+		st.Theme = NormalizeTheme(st.Theme)
+	}
+	return &stateStore{filePath: fp, state: st}, nil
+}
+
+func (s *stateStore) Get() PersistedState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state
+}
+
+func (s *stateStore) Update(fn func(st *PersistedState)) (PersistedState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.state
+	fn(&next)
+	if next.LastPkg == "" {
+		next.LastPkg = "."
+	}
+	next.DvrDurationSec = ClampDvrDurationSec(next.DvrDurationSec)
+	next.Theme = NormalizeTheme(next.Theme)
+
+	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o700); err != nil {
+		return PersistedState{}, fmt.Errorf("create state dir: %w", err)
+	}
+	payload, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return PersistedState{}, fmt.Errorf("marshal playtest state: %w", err)
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(s.filePath), ".playtest-state-*.tmp")
+	if err != nil {
+		return PersistedState{}, fmt.Errorf("create temp state file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(payload); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return PersistedState{}, fmt.Errorf("write temp state file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return PersistedState{}, fmt.Errorf("close temp state file: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.filePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return PersistedState{}, fmt.Errorf("rename temp state file: %w", err)
+	}
+
+	s.state = next
+	return s.state, nil
+}

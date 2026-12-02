@@ -1,222 +1,123 @@
-# Antigravity 2D Game Studio (`agy-game-studio`)
+<p align="left">
+  <img src="assets/logo.svg" alt="Game Dev Studio logo" width="64" height="64" />
+</p>
 
-**Antigravity 2D Game Studio** is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). Version `0.4.0` bundles **9 game-dev and media skills**, a **10-tool Go MCP server** (`game-studio`) with zero Python or `uv` runtime dependencies, and the **Game Dev Studio Playtest UI** (60 FPS WASM runner, 10s DVR rewind, visual bug annotation, and GIF capture).
+# Game Dev Studio (`agy-game-studio`)
+
+**Game Dev Studio** (`v0.6.0`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 8 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
 
 ![Game Dev Studio running Neon Bastion at 60 FPS](assets/playtest-studio-live.png)
 
----
+## Install and quickstart
 
-## User-Level Installation
+Prebuilt GitHub Releases ship the Go MCP binary (`bin/agy-game-studio-mcp`) with the side-pane UI built in. You do not need Node.js or Python to install a release. You only need Go (`1.26+` recommended) to compile Ebitengine games to WebAssembly (`GOOS=js GOARCH=wasm`).
 
-`agy-game-studio` ships with prebuilt UI assets (`dist/`) and uses Antigravity's bundled Node.js runtime and `sidecar_sdk`. Installing the plugin as a user requires **no `npm install`**, **no frontend build step**, and **no Python or `uv` installation**: you only need a Go toolchain (`1.26+` recommended) to compile Ebitengine games to WebAssembly (`GOOS=js GOARCH=wasm`) and build the bundled Go MCP server (`mcp/`) on demand.
-
-### Optional Gemini and Vertex AI credentials
-
-Procedural audio (`.music`, `.sfx`), procedural or `.aseprite` sprites, sprite normalization, and WASM playtesting work completely offline. To enable generative AI assets via **`image_generate`** (Nano Banana) and **`music_generate`** (Lyria) in the `game-studio` MCP tools, configure one of two Google Gen AI authentication modes:
-
-- **Option 1: Vertex AI / Gemini Enterprise (Application Default Credentials)**:
-
-  ```bash
-  gcloud auth application-default login
-  export GOOGLE_CLOUD_PROJECT="your-gcp-project-id"
-  export GOOGLE_CLOUD_LOCATION="global"
-  export GOOGLE_GENAI_USE_ENTERPRISE="true" # or GOOGLE_GENAI_USE_VERTEXAI="true"
-  ```
-
-- **Option 2: Gemini Developer API (API key)**:
-
-  ```bash
-  export GEMINI_API_KEY="your-api-key" # or GOOGLE_API_KEY
-  ```
-
-### 1. Install the plugin
-
-Choose the installation method for your Antigravity surface:
-
-#### Antigravity CLI (`agy`)
-
-Install directly from GitHub in your shell:
+### macOS and Linux
 
 ```bash
-agy plugin install https://github.com/danicat/agy-game-studio
+curl -fsSL https://raw.githubusercontent.com/danicat/agy-game-studio/main/scripts/install.sh | bash
 ```
 
-Or inside an interactive `agy` TUI session using `/plugin`:
-
-```text
-/plugin install https://github.com/danicat/agy-game-studio
-```
-
-#### Antigravity 2.0 and Antigravity IDE
-
-Place (or symlink) the plugin directory in one of Antigravity's plugin discovery roots:
-
-- **Global (all workspaces)**:
-  - **macOS / Linux**: `~/.gemini/config/plugins/agy-game-studio`
-  - **Windows**: `%USERPROFILE%\.gemini\config\plugins\agy-game-studio`
-
-  ```bash
-  git clone https://github.com/danicat/agy-game-studio.git ~/.gemini/config/plugins/agy-game-studio
-  ```
-
-- **Symlinked local checkout (recommended for local development or testing)**:
-  Clone anywhere and link your working tree into the global plugins folder so Antigravity loads edits directly from your checkout (see the [Developer & Contributor Guide](#developer--contributor-guide) below):
-
-  ```bash
-  ln -s /path/to/agy-game-studio ~/.gemini/config/plugins/agy-game-studio
-  ```
-
-- **Workspace (project-scoped)**:
-  Place the plugin at `.agents/plugins/agy-game-studio` in your repository root, or declare its parent directory in `.agents/plugins.json` (workspace) or `~/.gemini/config/plugins.json` (global):
-
-  ```json
-  {
-    "entries": [
-      { "path": "/path/to/plugins" }
-    ]
-  }
-  ```
-
-### 2. Enable the plugin
-
-1. If you created or symlinked a new plugin directory manually on disk, **restart Antigravity** so it discovers the directory on startup.
-2. In **Antigravity 2.0** or **Antigravity IDE**, open **Customizations** in the left sidebar, select the **Installed** tab, and verify **Game Dev Studio** (`agy-game-studio`) is enabled. (Or run `/plugin` in chat / `agy plugin enable agy-game-studio` in the CLI.)
-3. Once enabled, Antigravity automatically starts and supervises both the `agy-game-studio/studio` sidecar process and the `game-studio` stdio MCP server (`mcp_config.json`).
-
-### 3. Open Game Dev Studio & verify your environment
-
-Use `/game-dev-studio` inside any Antigravity conversation to open the **Game Dev Studio** side panel (`sidecar://agy-game-studio/studio/playtest`), or click **⋮ -> Extensions -> Game Dev Studio** in the top-right corner of a conversation:
-
-- **Pick & Run a Go Project**: Click **Open Project** to select a Go module and runnable package, then click **🚀 Run** to compile (`GOOS=js GOARCH=wasm`) and playtest your Ebitengine game at 60 FPS.
-
-Run `./scripts/check_env.sh` (or `./scripts/check_env.sh --help`) at any time to verify `go`, `wasm_exec.js`, `node`, optional `godoctor`/`kungfu`, and optional `gemini auth` configuration.
-
----
-
-## Game Dev Studio Playtest Extension (`sidecars/studio`)
-
-Open **Game Dev Studio** in the right-hand side pane via `/game-dev-studio`, `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)`, or **⋮ -> Extensions -> Game Dev Studio**.
-
-- **One-click WASM compilation**: Click **Open Project** to select your Go game folder and main package (for example `/path/to/game` or `/path/to/repo/cmd/game`) and click **🚀 Run**. The sidecar resolves `go.mod`, builds with `GOOS=js GOARCH=wasm`, and streams compiler or runtime panic tracebacks straight to chat.
-- **60 FPS Zero-Copy DVR Ring Buffer**: Continuously records the last **10 seconds (250 frames @ 25 FPS)** onto GPU-backed 2D canvases without dropping frame rate.
-- **Pause, Scrub & Annotate (`F8` or `` ` ``)**: Pause gameplay, scrub frame-by-frame through the 10s DVR timeline, draw boxes/arrows/callouts over visual bugs, and send either:
-  - **📸 Frame**: Smart-cropped PNG screenshot (true-to-screen resolution when unannotated, or automatically expanded to include margin notes) plus WASM console logs.
-  - **🎞️ 10s GIF**: Pure 10-second animated GIF89a replay locked strictly to the game's screen resolution plus WASM console logs.
-
-![Pause & Annotate mode with 10s DVR rewind scrubber](assets/playtest-studio-annotate.png)
-
-### Exported 10s DVR Gameplay GIF
-
-![10-second animated GIF exported from Game Dev Studio](assets/playtest-neon-bastion.gif)
-
----
-
-## Bundled Skills (9 Skills)
-
-All 9 game-dev and media skills ship inside `skills/` alongside their detailed `references/` guides. In v0.4.0, duplicate per-skill `scripts/` directories inside `skills/` were removed in favor of the single bundled Go MCP server (`mcp/`), eliminating any Python or `uv` runtime dependency.
-
-| Skill | Domain | What it does |
-| :--- | :--- | :--- |
-| [`vibe-game-developer`](skills/vibe-game-developer/SKILL.md) | Workflow Router | Orchestrates 2D Go and Ebitengine game builds across all companion skills, the 10 Go MCP tools, and the Game Dev Studio Playtest panel. |
-| [`game-design`](skills/game-design/SKILL.md) | Game Design | Runs a focused one-decision-at-a-time interview across any 2D genre and writes a structured `GDD.md`. |
-| [`ebitengineer`](skills/ebitengineer/SKILL.md) | Go & Ebitengine | Guides modular `internal/` architecture, scene FSM, virtual resolution, zero-allocation `Draw()`, `//go:embed` asset loading, Kage shaders, and WASM builds. |
-| [`sprite-design`](skills/sprite-design/SKILL.md) | 2D Sprites & Animation | Covers procedural `.sprite` DSL, binary `.aseprite` v1.3 containers, sheet normalization, palette extraction, and zero-allocation `AnimationController` playback. |
-| [`procedural-sfx`](skills/procedural-sfx/SKILL.md) | Procedural SFX | Authors `.sfx` DSL sound cues compiled in memory to 4-byte aligned 44.1 kHz stereo PCM with 18 presets, PolyBLEP, SVF sweeps, and LFSR noise. |
-| [`procedural-music`](skills/procedural-music/SKILL.md) | Procedural Music | Authors polyphonic `.music` DSL soundtracks compiled via pure-Go SEGA YM2612 + SN76489 or macOS CoreAudio (`gs_instruments.dls`). |
-| [`nano-banana`](skills/nano-banana/SKILL.md) | AI Sprites & Art | Drives `image_generate` for character turnaround sheets, `4x4` chroma-key sprite grids, `4:1` parallax backgrounds, and multi-image edits. |
-| [`lyria`](skills/lyria/SKILL.md) | AI Music & Songs | Drives `music_generate` (`lyria-3.5`, `lyria-3-clip-preview`, `lyria-3-pro-preview`) for 44.1 kHz stereo tracks, songs with lyrics, and image-to-music audio. |
-| [`game-dev-studio`](skills/game-dev-studio/SKILL.md) | Studio Launcher | Surfaces `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)` pills in chat to launch the Playtest panel in the auxiliary pane. |
-
-You can also pair external tools such as [`godoctor`](https://github.com/danicat/godoctor) for Go verification and linting alongside this plugin. Those optional tools live outside `skills/`.
-
----
-
-## Baked-Asset Workflow (`//go:embed`) for Ebitengine Go Games
-
-Whether you author procedural DSLs or generate art and music with Nano Banana and Lyria, games bake all assets into self-contained binaries. Go's standard `//go:embed` (`embed.FS`) handles this directly:
-
-1. **Create or generate assets**: Author `.sprite`, `.music`, or `.sfx` files, generate character sheets and backgrounds with `image_generate`, and create soundtracks with `music_generate`.
-2. **Normalize and bake game-ready files**:
-   - **Sprites**: Run `sprite_normalize` or `sprite_compile` to bake packed `.png` sheets + `.json` manifests or `.aseprite` binaries into `internal/assets/`.
-   - **Audio**: Run `sfx_synthesize`, `music_synthesize`, or `music_generate` to bake `.wav` or `.mp3` tracks into `internal/assets/`.
-3. **Embed at compile time (`//go:embed`)**: Declare `//go:embed` patterns in `internal/assets/assets.go` so every sprite sheet, audio asset, font, and Kage shader compiles directly into the Go executable and WebAssembly bundle (`game.wasm`) with zero external file I/O or runtime API calls.
-4. **Validate fail-fast at `Boot` and run at 60 FPS**: Decode and validate all embedded bytes once during `Boot` (returning explicit errors on malformed assets, enforcing 4-byte stereo PCM alignment `len(pcm) &^ 3` on `44.1 kHz` audio streams, and pre-slicing sprite frames once before entering `Update()` or `Draw()`), then launch in **Game Dev Studio** (`GOOS=js GOARCH=wasm`).
-
----
-
-## Bundled MCP Server (`game-studio`, 10 Tools)
-
-`mcp_config.json` exposes the unified headless Go engine server (`mcp/`) over stdio using `scripts/run-mcp.mjs`, providing 10 tools for Antigravity agents with zero Python or `uv` dependency:
-
-| Tool | Purpose |
-| :--- | :--- |
-| `sound_presets` | Lists the 18 built-in SFX archetype presets, music wave types, YM2612 FM patches, and classical tempo markings. |
-| `music_synthesize` | Synthesizes and analyzes a `.music` DSL score to 16-bit 44.1 kHz stereo WAV and optional per-track binary stems. |
-| `music_validate` | Validates a `.music` DSL score against production BGM music theory, consonance, drift, channel count, and duration rules. |
-| `sfx_synthesize` | Synthesizes and validates a `.sfx` DSL sound effect cue to 16-bit 44.1 kHz stereo WAV. |
-| `sprite_inspect` | Inspects a `.sprite` container, binary `.aseprite`/`.ase` file, or `.png` sprite sheet and optionally exports a rendered PNG. |
-| `sprite_compile` | Compiles a `.sprite` DSL spec and optionally writes packed `.png` sheets, `.aseprite` binaries, `.json` manifests, previews, and `.gif` previews. |
-| `sprite_normalize` | Strips chroma-key backgrounds, centers and grounds frames, and exports normalized `.png`, `.json`, `.sprite`, `.aseprite`, and `.gif` outputs. |
-| `sprite_extract_palette` | Extracts 4-step material shading ramps from a reference character sheet image as `.sprite` DSL `ramp` directives. |
-| `image_generate` | Generates or edits images via Nano Banana models (`nano-banana-2.1`, `nano-banana-2`, `nano-banana-2-lite`, `nano-banana-pro`) across `interactions` and `models` API modes with optional Search grounding and up to 14 reference images. |
-| `music_generate` | Generates 44.1 kHz stereo music and songs via Lyria models (`lyria-3.5`, `lyria-3-clip-preview`, `lyria-3-pro-preview`) across `interactions` and `models` API modes, writing `.mp3` or `.wav` audio and optional lyrics files. |
-
----
-
-## Developer & Contributor Guide
-
-Only contributors modifying Game Dev Studio's TypeScript frontend (`src/`), sidecar server (`server/`), bundled skills (`skills/`), or Go MCP server (`mcp/`) need to install dev dependencies or rebuild `dist/`.
-
-### 1. Symlinked local plugin workflow
-
-Clone the repository and symlink it into `~/.gemini/config/plugins/agy-game-studio` so Antigravity loads your live working tree directly without re-copying files after each edit:
+To pin a version or custom folder:
 
 ```bash
-git clone git@github.com:danicat/agy-game-studio.git
+./scripts/install.sh --version v0.6.0 --dir ~/.gemini/config/plugins/agy-game-studio
+```
+
+### Windows
+
+Download `agy-game-studio_<version>_windows_<arch>.zip` from GitHub Releases and extract it into `%USERPROFILE%\.gemini\config\plugins\agy-game-studio`. Update `mcp_config.json` inside that folder so `command` points to `bin\agy-game-studio-mcp.exe` while keeping `"args": ["--data-dir=${PLUGIN_DATA}"]`.
+
+### From source
+
+```bash
+git clone https://github.com/danicat/agy-game-studio.git
 cd agy-game-studio
+npm install && npm run build:mcp
 ln -s "$(pwd)" ~/.gemini/config/plugins/agy-game-studio
-ls -la ~/.gemini/config/plugins/agy-game-studio
-./scripts/check_env.sh
 ```
 
-If `~/.gemini/config/plugins/agy-game-studio` already exists as a cloned directory, remove or back it up before creating the symlink, and restart Antigravity once so it picks up the symlinked path.
+### Enable and launch
 
-### 2. Build, typecheck, and test
+1. Restart Antigravity once after installing a new plugin folder.
+2. Turn on **Game Dev Studio** under **Customizations -> Installed** (or run `agy plugin enable agy-game-studio`).
+3. Open **Game Dev Studio** from the Side Pane `+` menu or call `open_playtest` in chat.
+
+Run `./scripts/check_env.sh` to check Go, `wasm_exec.js`, and AI auth.
+
+### AI art and music setup (optional)
+
+Built-in audio, sprites, and playtest run offline. To use `image_generate` (Nano Banana) and `music_generate` (Lyria), add your auth keys to your shell or `mcp_config.json` `env`:
+
+```bash
+# Option 1: Vertex AI / Google Cloud ADC
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT="your-gcp-project-id"
+export GOOGLE_CLOUD_LOCATION="global"
+export GOOGLE_GENAI_USE_ENTERPRISE="true"
+
+# Option 2: Gemini API key
+export GEMINI_API_KEY="your-api-key"
+```
+
+## Playtest side pane
+
+The side pane compiles your Go game to WebAssembly and runs it at 60 FPS inside four compact zones:
+
+- **Top bar**: Pick a Go project and main package, build and run, pause (`F8` or `` ` ``), mute audio, toggle console logs, show the on-screen gamepad, or open Settings (`⌘,`).
+- **DVR and annotation bar** (visible while paused): Scrub frame by frame through a rolling 2-minute 60 FPS replay buffer. Mark up frames with boxes (`B`), arrows (`A`), freehand strokes (`P`), or text callouts (`T`).
+- **Bottom Agent Dock**: Choose **Frame** (PNG screenshot) or **Clip** (`10s`, `30s`, `60s`, or `120s` H.264 MP4 with audio), toggle **Logs**, or send build error logs. Click **Attach** (`⇧⌘↵`) to queue items for your next message, or **Send** (`⌘↵`) to post a plain-text report right away.
+- **Settings (`⌘,`)**: Shows read-only AI sign-in and Go compiler status (keys stay in your shell or `mcp_config.json`), per-project package and clip defaults, and theme (`Follow Host`, `Light`, or `Dark`).
+
+## Bundled skills (8)
+
+| Skill | Purpose |
+| :--- | :--- |
+| [`vibe-game-developer`](skills/vibe-game-developer/SKILL.md) | Coordinates the full 2D Go and Ebitengine workflow across all companion skills, asset tools, and Playtest. |
+| [`game-design`](skills/game-design/SKILL.md) | Runs a focused design interview and writes a structured `GDD.md`. |
+| [`ebitengineer`](skills/ebitengineer/SKILL.md) | Covers Go and Ebitengine architecture, scene state machines, `//go:embed` assets, Kage shaders, and WASM builds. |
+| [`sprite-design`](skills/sprite-design/SKILL.md) | Authors `.sprite` DSL files, `.aseprite` binaries, sheet normalization, and palette ramps. |
+| [`procedural-sfx`](skills/procedural-sfx/SKILL.md) | Compiles `.sfx` sound effects to 44.1 kHz stereo WAV files. |
+| [`procedural-music`](skills/procedural-music/SKILL.md) | Compiles polyphonic `.music` soundtracks using YM2612 + SN76489 or macOS CoreAudio. |
+| [`nano-banana`](skills/nano-banana/SKILL.md) | Generates character sheets, chroma-key sprite grids, and backgrounds with `image_generate`. |
+| [`lyria`](skills/lyria/SKILL.md) | Generates 44.1 kHz stereo tracks and songs with `music_generate`. |
+
+## MCP tools (`game-studio`)
+
+| Tool | What it does |
+| :--- | :--- |
+| `open_playtest` | Opens or updates the 60 FPS Ebitengine WASM Playtest side pane. |
+| `sound_presets` | Lists built-in SFX presets, music wave types, FM patches, and tempo markings. |
+| `sfx_synthesize` | Synthesizes and validates `.sfx` cues into 16-bit 44.1 kHz stereo WAV files. |
+| `music_synthesize` | Synthesizes `.music` scores into 16-bit 44.1 kHz stereo WAV files and optional track stems. |
+| `music_validate` | Checks `.music` scores for channel count, duration, drift, and consonance rules. |
+| `sprite_inspect` | Inspects `.sprite`, `.aseprite`, or `.png` sheets and optionally renders a PNG preview. |
+| `sprite_compile` | Compiles `.sprite` specs into packed PNG sheets, JSON manifests, `.aseprite` files, and GIF previews. |
+| `sprite_normalize` | Strips chroma-key backgrounds, centers and grounds frames, and exports ready-to-embed sprite sheets. |
+| `sprite_extract_palette` | Extracts 4-step shading ramps from a reference image as `.sprite` directives. |
+| `image_generate` | Generates or edits game art and sprite sheets with Google Nano Banana models. |
+| `music_generate` | Generates stereo game soundtracks and songs with Google Lyria models. |
+
+Games embed all baked `.png`, `.json`, `.wav`, and `.mp3` files with Go's `//go:embed`, so compiled binaries and `game.wasm` run with zero external file I/O.
+
+## Local development and testing
 
 ```bash
 npm install
-npm run build
+npm run build:mcp
 npm run typecheck
 npm test
-(cd mcp && go test ./...)
+(cd mcp && go vet ./... && go test ./...)
+agy plugin validate --strict .
 ```
 
-`npm run build` typechecks the TypeScript source (`src/`) and runs Vite to produce the self-contained frontend bundle (`dist/index.html`, `dist/app.js`, `dist/styles.css`) so the committed `dist/` folder runs with zero external `node_modules`.
+- **Fast UI reload**: Set `AGY_PLAYTEST_APP_HTML=/path/to/agy-game-studio/mcp/playtest/assets/app.html`, run `npm run build:mcp:ui`, and reopen the Playtest pane to load edits without rebuilding Go.
+- **Full rebuild**: Run `npm run build:mcp` and restart the `game-studio` MCP server in Antigravity.
 
-### 3. Debugging & reloading through the symlink
-
-Antigravity writes sidecar `stdout` and `stderr` to:
-
-```text
-~/.gemini/antigravity/sidecar_data/agy-game-studio/studio/logs/sidecar.log
-```
-
-- **Frontend changes (`src/`)**: Run `npm run build`, then refresh or close and reopen the Game Dev Studio panel. The sidecar server reads `dist/index.html`, `dist/app.js`, and `dist/styles.css` fresh from disk on every request.
-- **Backend or MCP changes (`server/`, `sidecars/studio/`, or `mcp/`)**: Run `npm test` and `(cd mcp && go test ./...)`, then disable and re-enable **Game Dev Studio** (`agy-game-studio`) in **Customizations -> Installed** (or via `/plugin`). Re-enabling restarts the background sidecar and triggers `scripts/run-mcp.mjs` to recompile `mcp/` on demand if Go sources changed.
-- **Skill changes (`skills/`)**: Edits to `SKILL.md` and `references/` under the symlinked repository take effect on subsequent agent turns (or after toggling the plugin).
-
----
-
-## About the Author
+## About and license
 
 DISCLAIMER: I AM NOT A GAME DEVELOPER.
 
-<img src="assets/chibi_dani_oops.png" alt="Chibi Dani Oops" width="320" />
+<img src="assets/chibi_dani_oops.png" alt="Chibi Dani Oops" width="280" />
 
-I am [Daniela Petruzalek](https://linkedin.com/in/petruzalek), a Developer Relations Engineer at Google. I might not be a game developer, but I am a lifetime gamer and game collector. I enjoy using projects like this to teach software engineering, agentic coding, and creative ways to build with AI.
-
----
-
-## Disclaimer
-
-This is not an officially supported Google product.
+Built by [Daniela Petruzalek](https://linkedin.com/in/petruzalek), Developer Relations Engineer at Google. Licensed under Apache-2.0. This is not an officially supported Google product.

@@ -34,6 +34,7 @@ venv/
 node_modules/
 *.wasm
 bin/
+release-dist/
 coverage.out
 *.test
 *.prof

@@ -2,21 +2,21 @@
 name: vibe-game-developer
 description: >
   Primary workflow router for building 2D games in Go with Ebitengine inside
-  the agy-game-studio plugin. Coordinates all 8 bundled companion skills
+  the agy-game-studio plugin. Coordinates all 7 bundled companion skills
   (game-design, ebitengineer, sprite-design, procedural-sfx, procedural-music,
-  nano-banana, lyria, game-dev-studio), the 10 game-studio MCP tools, and the
-  Game Dev Studio Playtest side panel (/playtest).
+  nano-banana, lyria), the game-studio MCP tools, and the Game Dev Studio
+  Playtest Side Pane (open_playtest).
 license: Apache-2.0
 metadata:
   category: game-dev
   tags: "games, ebitengine, go, 2d, wasm, game-studio"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.4.0"
+  version: "0.6.0"
 ---
 
 # Vibe game developer: 2D Go game workflow router
 
-`vibe-game-developer` is the main workflow router for building 2D games in Go with [Ebitengine v2](https://ebitengine.org/) (`github.com/hajimehoshi/ebiten/v2`) using the **Antigravity 2D Game Studio** (`agy-game-studio`) plugin. Use it to choose between pure-code procedural and generative AI asset pipelines, invoke the bundled `game-studio` MCP tools, embed baked assets into your game with `//go:embed`, and open the Game Dev Studio side panel.
+`vibe-game-developer` is the main workflow router for building 2D games in Go with [Ebitengine v2](https://ebitengine.org/) (`github.com/hajimehoshi/ebiten/v2`) using the **Antigravity 2D Game Studio** (`agy-game-studio`) plugin. Use it to choose between pure-code procedural and generative AI asset pipelines, invoke the bundled `game-studio` MCP tools, embed baked assets into your game with `//go:embed`, and open the Game Dev Studio Playtest Side Pane with `open_playtest`.
 
 > [!NOTE]
 > **Genre-agnostic and modular design**:
@@ -24,9 +24,9 @@ metadata:
 
 ---
 
-## Bundled skill ecosystem (9 plugin skills)
+## Bundled skill ecosystem (8 plugin skills)
 
-`agy-game-studio` bundles `vibe-game-developer` alongside 8 specialized companion skills:
+`agy-game-studio` bundles `vibe-game-developer` alongside 7 specialized companion skills:
 
 | User Intent / Task | Target Skill | Role, MCP Tools & Studio Integration |
 | :--- | :--- | :--- |
@@ -37,7 +37,6 @@ metadata:
 | **Procedural SFX (`.sfx`)** | `procedural-sfx` | **SFX Designer**: Lists built-in archetypes (`sound_presets`) and synthesizes 44.1 kHz stereo WAV sound cues (`sfx_synthesize`) with PolyBLEP, SVF filters, LFSR noise, and acoustic QA validation. |
 | **Procedural BGM (`.music`)** | `procedural-music` | **Procedural Composer**: Checks music theory and barlines (`music_validate`) and renders polyphonic `.music` scores (`music_synthesize`, SEGA YM2612/PSG or macOS `apple: true` CoreAudio) to `.wav` and stems. |
 | **Generative AI music** | `lyria` | **AI Music Composer**: Calls `music_generate` (`lyria-3.5`, `lyria-3-clip-preview`, `lyria-3-pro-preview`) for 44.1 kHz stereo `.mp3` or `.wav` soundtracks, vocal tracks with lyrics (`outLyricsPath`), and image-to-music cues. |
-| **Side-panel playtest launcher** | `game-dev-studio` | **Studio UI Launcher**: Surfaces a `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)` pill to open the `/playtest` panel in the auxiliary pane. |
 
 ### Optional external tools (not bundled in this plugin)
 
@@ -45,15 +44,15 @@ If your workspace environment separately provides external Go verification or re
 
 ---
 
-## Bundled `game-studio` MCP tools and Playtest panel
+## Bundled `game-studio` MCP tools and Playtest Side Pane
 
-The plugin runs the headless Go `game-studio` MCP server (`mcp_config.json`) with **10 tools** alongside the **Game Dev Studio** Playtest side panel:
+The plugin runs the unified Go `game-studio` MCP server (`mcp_config.json`) with **10 asset tools** plus `open_playtest` for the **Game Dev Studio** Playtest Side Pane:
 
 | Surface | Tools / Panel | What They Do |
 | :--- | :--- | :--- |
 | **`game-studio` MCP Audio** | `sound_presets`, `sfx_synthesize`, `music_validate`, `music_synthesize`, `music_generate` | Lists SFX/music presets, validates `.music` scores, renders `.sfx` and `.music` scripts to `.wav` and stems, and generates AI `.mp3`/`.wav` tracks with Lyria. |
 | **`game-studio` MCP Sprite & Image** | `sprite_inspect`, `sprite_compile`, `sprite_normalize`, `sprite_extract_palette`, `image_generate` | Generates AI art and `4x4` grids with Nano Banana, strips chroma backgrounds and packs `.png`/`.json`/`.aseprite`/`.sprite`/`.gif`, compiles `.sprite` DSL, and extracts 4-step shading ramps. |
-| **Game Dev Studio (`/playtest`)** | `sidecar://agy-game-studio/studio/playtest` | Compiles your Go Ebitengine project to WASM and runs it at 60 FPS with a 10-second DVR rewind buffer, bug annotation tools, and animated GIF export. |
+| **Game Dev Studio (`open_playtest`)** | `ui://playtest/app.html` | Compiles your Go Ebitengine project to WASM and runs it at 60 FPS with a configurable 60 FPS DVR buffer, inline bug annotation tools, and H.264 MP4 export. |
 
 ---
 
@@ -81,7 +80,7 @@ flowchart TD
     Lyria --> Embed
     Embed --> Engine
 
-    Engine --> StudioPlay["4. game-dev-studio (/playtest 60 FPS WASM + 10s DVR GIF)"]
+    Engine --> StudioPlay["4. Game Dev Studio (open_playtest Side Pane: 60 FPS WASM + DVR MP4)"]
     StudioPlay --> CloudDeploy["5. Optional Web / Cloud Run Hosting"]
 ```
 
@@ -121,13 +120,13 @@ All PCM buffers passed to Ebitengine's `audio.Context` or `audio.NewInfiniteLoop
 
 ---
 
-## End-to-end lifecycle, Playtest panel, and deployment
+## End-to-end lifecycle, Playtest Side Pane, and deployment
 
 1. **Game design (`game-design`)**: Run focused discovery to lock mechanics, virtual resolution, controls, and pipeline choices into `GDD.md`.
 2. **Engine scaffolding (`ebitengineer`)**: Scaffold `internal/` packages, virtual resolution scaling, scene FSM, fixed-timestep `60 TPS` loop, and `internal/assets` `//go:embed` loaders.
 3. **Visual assets (`nano-banana` + `sprite-design`)**: Confirm motion tags, projection, and resolution, then execute Path A (`image_generate` -> `sprite_normalize`) or Path B (`.sprite` DSL -> `sprite_compile`), baking `.png`/`.json`/`.aseprite` assets into `internal/assets/`.
 4. **Audio assets (`procedural-sfx`, `procedural-music`, `lyria`)**: Synthesize `.sfx` and `.music` scores or generate Lyria tracks via MCP tools, baking `.wav`/`.mp3` files into `internal/assets/`.
-5. **Playtest and verify (`game-dev-studio` + `ebitengineer`)**: Run `go test ./...` and `GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/game` (plus any optional external Go linters if installed). Surface `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)` so the user can launch the live 60 FPS WASM game, test gameplay, and capture annotated screenshots or 10-second DVR GIF bug reports.
+5. **Playtest and verify (`open_playtest` + `ebitengineer`)**: Run `go test ./...` and `GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/game` (plus any optional external Go linters if installed). Call the `open_playtest` tool so the user can launch the live 60 FPS WASM game, test gameplay, and capture inline-annotated screenshots or 60 FPS DVR MP4 bug reports.
 6. **Optional standalone WASM server and Cloud Run deployment**:
 
 ```bash

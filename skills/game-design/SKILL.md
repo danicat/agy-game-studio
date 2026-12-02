@@ -12,7 +12,7 @@ metadata:
   category: game-dev
   tags: "gdd, mechanics, gamedev, 2d, prototyping"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.4.0"
+  version: "0.6.0"
 ---
 
 # Game design and interactive GDD co-creation
@@ -45,7 +45,7 @@ Use this skill to turn a rough game idea into a clear, genre-matched **Game Desi
 | **`ebitengineer`** | Implements virtual resolution, spatial/collision rules, simulation timing (`60 TPS`), scene FSM, save storage, and zero-allocation `Draw()` loops. |
 | **`sprite-design`, `nano-banana`** | Delivers sprite resolution (`256x256+` 2D HD vs. `32x32`/`64x64` pixel art), animation tags, two-step AI sheets (`image_generate` -> `sprite_normalize`), or `.sprite` DSL assets (`sprite_compile`). |
 | **`procedural-sfx`, `procedural-music`, `lyria`** | Builds zero-latency `.sfx` sound effects (`sfx_synthesize`), polyphonic `.music` scores (`music_validate` + `music_synthesize`), or `lyria` studio BGM tracks (`music_generate`). |
-| **`game-dev-studio`** | Opens `/playtest` in the Game Dev Studio side panel so the user can launch, scrub, and test WASM builds at 60 FPS. |
+| **`open_playtest` (MCP App)** | Opens the Game Dev Studio Playtest Side Pane so the user can launch, scrub 60 FPS DVR MP4 replays, and test WASM builds at 60 FPS. |
 
 ---
 
@@ -104,7 +104,7 @@ Branch 5: Audio & Music Pipeline
 Branch 6: Scene Flow, HUD & Save Persistence
   ├── Scene FSM & overlays (Boot, Title, Gameplay, Pause/Inventory/Deck/Dialogue, Victory/Game Over)
   ├── HUD layout anchors (top-left status, top-right score/minimap, bottom action bar)
-  └── Save storage & verification (desktop JSON in os.UserConfigDir() + WASM window.localStorage, or Cloud Run REST leaderboard; go test ./... + Playtest panel in Game Dev Studio)
+  └── Save storage & verification (desktop JSON in os.UserConfigDir() + WASM window.localStorage, or Cloud Run REST leaderboard; go test ./... + open_playtest Side Pane in Game Dev Studio)
 ```
 
 ---
@@ -144,4 +144,4 @@ Compile confirmed decisions into `GDD.md` using [`references/gdd_template.md`](r
 - [ ] **Controls mapped**: Logical actions cover Keyboard, Mouse/Pointer, Gamepad, or Touch targets.
 - [ ] **Visual pipeline and animation tags specified**: States virtual resolution, frame tier (`256x256` 2D HD vs. `32x32`/`64x64` pixel art), pipeline path (`A`, `B`, or `C`), and exact motion tags per entity.
 - [ ] **Audio and music plan specified**: Lists `.sfx` cues and `.music` (YM2612/`apple`) or `lyria` BGM tracks, baked to `.wav`/`.mp3` for `//go:embed`.
-- [ ] **Persistence and verification ready**: Specifies desktop/WASM storage (`os.UserConfigDir()` + `localStorage`) or Cloud Run leaderboard, saves `GDD.md` in the workspace root, and plans playtesting in `/playtest`.
+- [ ] **Persistence and verification ready**: Specifies desktop/WASM storage (`os.UserConfigDir()` + `localStorage`) or Cloud Run leaderboard, saves `GDD.md` in the workspace root, and plans playtesting in the Game Dev Studio Side Pane (`open_playtest`).

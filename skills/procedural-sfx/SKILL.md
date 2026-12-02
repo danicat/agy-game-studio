@@ -12,7 +12,7 @@ metadata:
   category: game-dev
   tags: "sfx, audio, dsp, synthesis, chiptune, ebitengine"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.4.0"
+  version: "0.6.0"
 ---
 
 # Procedural sound effects: SFX DSL and MCP synthesis

@@ -11,7 +11,7 @@ metadata:
   category: game-dev
   tags: "ebitengine, go, games, 2d, wasm, shaders"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.4.0"
+  version: "0.6.0"
 ---
 
 # Ebitengine 2D game development guide (`ebitengineer`)
@@ -25,7 +25,7 @@ Genre-agnostic engineering guidelines for building modular, high-performance, cr
 Activate this skill whenever:
 - Designing or implementing 2D game architecture, scene flow, camera systems, or rendering pipelines in Go.
 - Working with Ebitengine interfaces (`ebiten.Game`), state machines, input management, baked asset embedding (`//go:embed`), sprite animation controllers, audio streams, Kage shaders, or `ebiten/v2/text/v2` typography.
-- Compiling games to native desktop and WebAssembly (`GOOS=js GOARCH=wasm`), optimizing cycle timing, synchronizing WASM audio, persisting saves, playtesting in Game Dev Studio (`/playtest`), or writing unit tests for Go game components.
+- Compiling games to native desktop and WebAssembly (`GOOS=js GOARCH=wasm`), optimizing cycle timing, synchronizing WASM audio, persisting saves, playtesting in the Game Dev Studio Side Pane (`open_playtest`), or writing unit tests for Go game components.
 
 ---
 
@@ -36,7 +36,7 @@ Activate this skill whenever:
 - **`vibe-game-developer` and `game-design`**: `vibe-game-developer` orchestrates the end-to-end build pipeline while `game-design` defines `GDD.md`, core loop, virtual resolution (`320x180`, `640x360`, `1280x720`, or `1920x1080`), state progression, and feel budgets. `ebitengineer` turns those specifications into decoupled Go packages under `internal/`.
 - **`sprite-design` and `nano-banana`**: Produce and bake `.png` + `.json` manifests or `.aseprite` / `.sprite` assets via `image_generate`, `sprite_normalize`, and `sprite_compile`. Embed those baked files under `internal/assets` via `//go:embed`, pre-slice every grid cell once at boot (`NewGridSpriteSheet`), and drive playback with a zero-allocation `AnimationController` (`Update(dt)` in `Update()` and `Draw(screen, x, y, flipX)` in `Draw()`).
 - **`procedural-sfx`, `procedural-music`, and `lyria`**: Synthesize `.sfx` cues (`sfx_synthesize`), render `.music` scores (`music_synthesize`), or generate AI tracks (`music_generate`) as `.wav` or `.mp3` files on disk, embed them with `//go:embed`, and share a single `44100` Hz Ebitengine `audio.Context`. Decode audio during `Boot` into **4-byte aligned** 16-bit little-endian stereo streams (`len(pcm) &^ 3`), enforce per-cue SFX cooldowns in `Update()`, and seek BGM streams to 4-byte aligned offsets (`offset &^ 3`) on first user gesture in WebAssembly.
-- **`game-dev-studio`**: Surface `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)` to compile and run your Ebitengine game at 60 FPS in WebAssembly, scrub the 10-second DVR buffer, and inspect annotated screenshots or GIF bug reports.
+- **Playtest Side Pane (`open_playtest`)**: Call `open_playtest` to open the Side Pane, compile and run your Ebitengine game at 60 FPS in WebAssembly, scrub the configurable 60 FPS DVR buffer, and inspect annotated screenshots or H.264 MP4 bug reports.
 - **Optional external tools**: When external Go verification or refactoring helpers (such as `godoctor`, `golangci-lint`, or `deadcode`) or multi-agent runners are installed in your environment, you can use them to inspect ASTs, verify builds, or parallelize independent `internal/` packages. Always define clean package interfaces first so subsystems compile and test independently.
 
 ---
@@ -111,7 +111,7 @@ go test ./...
 GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/game
 ```
 
-Once both pass, surface `[Game Dev Studio](sidecar://agy-game-studio/studio/playtest)` so the user can compile, run at 60 FPS, and capture DVR screenshots or GIFs.
+Once both pass, call `open_playtest` so the user can compile, run at 60 FPS, and capture DVR screenshots or MP4 videos.
 
 ---
 

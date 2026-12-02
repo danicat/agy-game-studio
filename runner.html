@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Ebitengine Playtest Runner</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: #090d16;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+      }
+      canvas {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        image-rendering: pixelated;
+        outline: none;
+      }
+    </style>
+  </head>
+  <body tabindex="0">
+    <script id="playtest-runner-config" type="application/json">__RUNNER_CFG_JSON__</script>
+    <!-- __WASM_EXEC_SCRIPT__ -->
+    <script type="module" src="/src/runner/main.ts"></script>
+  </body>
+</html>

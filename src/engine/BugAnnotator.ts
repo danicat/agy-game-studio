@@ -17,7 +17,7 @@
 import {
   detectActiveViewportBounds,
   type ViewportCropBounds
-} from './GifEncoder.ts';
+} from './ViewportBounds.ts';
 
 export type AnnotationTool = 'pen' | 'arrow' | 'box' | 'text';
 
@@ -308,6 +308,88 @@ export class BugAnnotator {
     this.renderOverlay();
   }
 
+  private drawBaseImageSource(
+    source: CanvasImageSource,
+    targetW: number,
+    targetH: number
+  ): void {
+    this.setDimensions(targetW, targetH);
+    const ctx = this.baseCanvas!.getContext('2d');
+    if (!ctx) {
+      throw new Error('[BugAnnotator] Failed to acquire 2D context on baseCanvas.');
+    }
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    this.hasBaseSnapshot = true;
+    this.renderOverlay();
+  }
+
+  /**
+   * Synchronously copies a WebCodecs VideoFrame onto the base frozen-frame canvas.
+   */
+  public loadBaseFromVideoFrame(frame: VideoFrame, width?: number, height?: number): void {
+    if (!this.baseCanvas) {
+      throw new Error('[BugAnnotator] No baseCanvas configured to load VideoFrame.');
+    }
+    const targetW =
+      width && width > 0 ? width : frame.displayWidth || frame.codedWidth || this.width;
+    const targetH =
+      height && height > 0 ? height : frame.displayHeight || frame.codedHeight || this.height;
+    this.drawBaseImageSource(frame, targetW, targetH);
+  }
+
+  /**
+   * Loads encoded image blob bytes (e.g. WebP/PNG) onto the base frozen-frame canvas.
+   */
+  public async loadBaseFromBlobBytes(
+    bytes: Uint8Array,
+    mimeType: string,
+    width?: number,
+    height?: number
+  ): Promise<void> {
+    if (!this.baseCanvas) {
+      throw new Error('[BugAnnotator] No baseCanvas configured to load blob bytes.');
+    }
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+      throw new Error('[BugAnnotator] Invalid image bytes passed to loadBaseFromBlobBytes.');
+    }
+
+    const blob = new Blob([bytes as BlobPart], { type: mimeType || 'image/webp' });
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(blob);
+      try {
+        const targetW = width && width > 0 ? width : bmp.width || this.width;
+        const targetH = height && height > 0 ? height : bmp.height || this.height;
+        this.drawBaseImageSource(bmp, targetW, targetH);
+      } finally {
+        bmp.close();
+      }
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    await new Promise<void>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const targetW = width && width > 0 ? width : img.naturalWidth || this.width;
+          const targetH = height && height > 0 ? height : img.naturalHeight || this.height;
+          this.drawBaseImageSource(img, targetW, targetH);
+          resolve();
+        } catch (err) {
+          reject(err);
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('[BugAnnotator] Failed to decode DVR frame blob bytes into Image.'));
+      };
+      img.src = objectUrl;
+    });
+  }
+
   /**
    * Loads a DVR frame data URL (`data:image/png;base64,...`) onto the base frozen-frame canvas.
    */
@@ -328,17 +410,12 @@ export class BugAnnotator {
       img.onload = () => {
         const targetW = width && width > 0 ? width : img.naturalWidth || this.width;
         const targetH = height && height > 0 ? height : img.naturalHeight || this.height;
-        this.setDimensions(targetW, targetH);
-        const ctx = this.baseCanvas!.getContext('2d');
-        if (!ctx) {
-          reject(new Error('[BugAnnotator] Failed to acquire 2D context on baseCanvas.'));
-          return;
+        try {
+          this.drawBaseImageSource(img, targetW, targetH);
+          resolve();
+        } catch (err) {
+          reject(err);
         }
-        ctx.clearRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        this.hasBaseSnapshot = true;
-        this.renderOverlay();
-        resolve();
       };
       img.onerror = () => {
         reject(new Error('[BugAnnotator] Failed to decode DVR frame dataUrl into Image.'));
@@ -549,9 +626,8 @@ export class BugAnnotator {
   }
 
   /**
-   * Computes a smart composite PNG export that:
-   * 1. Crops out empty letterbox/pillarbox space if no annotations were drawn in it (true-to-resolution screenshot).
-   * 2. Expands the crop bounds if and only if annotations extend into the empty scratch space.
+   * Computes a composite PNG export cropped tightly to the active game viewport.
+   * Annotations are always drawn inline inside the video bounds with zero scratch area.
    */
   public exportSmartComposite(
     customOffscreenCanvas?: HTMLCanvasElement
@@ -571,7 +647,7 @@ export class BugAnnotator {
       );
     }
 
-    let gameBounds: ViewportCropBounds = {
+    let crop: ViewportCropBounds = {
       x: 0,
       y: 0,
       width: this.width,
@@ -582,34 +658,18 @@ export class BugAnnotator {
       const baseCtx = this.baseCanvas.getContext('2d');
       if (baseCtx && typeof baseCtx.getImageData === 'function') {
         const baseData = baseCtx.getImageData(0, 0, this.width, this.height);
-        gameBounds = detectActiveViewportBounds(baseData.data, this.width, this.height);
+        crop = detectActiveViewportBounds(baseData.data, this.width, this.height);
       }
     }
-
-    const annBounds = getAnnotationShapesBounds(this.shapes, this.width, this.height);
-    const crop = unionViewportAndAnnotationBounds(
-      gameBounds,
-      annBounds,
-      this.width,
-      this.height
-    );
 
     outCanvas.width = crop.width;
     outCanvas.height = crop.height;
     const ctx = outCanvas.getContext('2d');
     if (!ctx) {
-      throw new Error('[BugAnnotator] Failed to acquire 2D context for smart composite export.');
+      throw new Error('[BugAnnotator] Failed to acquire 2D context for composite export.');
     }
 
-    // Fill studio dark background so any scratch-space margin with annotations is legible
-    if (
-      typeof ctx.fillRect === 'function' &&
-      (crop.x < gameBounds.x ||
-        crop.y < gameBounds.y ||
-        crop.x + crop.width > gameBounds.x + gameBounds.width ||
-        crop.y + crop.height > gameBounds.y + gameBounds.height ||
-        !this.baseCanvas)
-    ) {
+    if (!this.baseCanvas && typeof ctx.fillRect === 'function') {
       ctx.fillStyle = '#090D16';
       ctx.fillRect(0, 0, crop.width, crop.height);
     }
@@ -883,114 +943,5 @@ export class BugAnnotator {
       this.onHistoryChange();
     }
   }
-}
-
-/**
- * Computes the bounding box of all drawn `AnnotationShape`s on a `(canvasWidth x canvasHeight)` stage,
- * including stroke/arrowhead/pill padding and an optional safety margin. Returns `null` if no shapes exist.
- */
-export function getAnnotationShapesBounds(
-  shapes: AnnotationShape[],
-  canvasWidth: number,
-  canvasHeight: number,
-  marginPx = 12
-): ViewportCropBounds | null {
-  if (!shapes || shapes.length === 0 || canvasWidth <= 0 || canvasHeight <= 0) {
-    return null;
-  }
-
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-
-  const includeRect = (x1: number, y1: number, x2: number, y2: number, pad: number) => {
-    const left = Math.min(x1, x2) - pad;
-    const right = Math.max(x1, x2) + pad;
-    const top = Math.min(y1, y2) - pad;
-    const bottom = Math.max(y1, y2) + pad;
-    if (left < minX) minX = left;
-    if (top < minY) minY = top;
-    if (right > maxX) maxX = right;
-    if (bottom > maxY) maxY = bottom;
-  };
-
-  for (const shape of shapes) {
-    if (shape.type === 'pen') {
-      const pad = (shape.strokeWidth || 3) + 4 + marginPx;
-      for (const pt of shape.points) {
-        includeRect(pt.x, pt.y, pt.x, pt.y, pad);
-      }
-    } else if (shape.type === 'arrow') {
-      const pad = Math.max(16, (shape.strokeWidth || 3) * 4.5) + marginPx;
-      includeRect(shape.startX, shape.startY, shape.endX, shape.endY, pad);
-    } else if (shape.type === 'box') {
-      const pad = (shape.strokeWidth || 3) + 4 + marginPx;
-      includeRect(
-        shape.x,
-        shape.y,
-        shape.x + shape.width,
-        shape.y + shape.height,
-        pad
-      );
-    } else if (shape.type === 'text') {
-      const estTextW = Math.ceil((shape.text || '').length * 8.5) + 16;
-      const pillH = 24;
-      const pillX = Math.max(4, Math.min(canvasWidth - estTextW - 4, shape.x));
-      const pillY = Math.max(4, Math.min(canvasHeight - pillH - 4, shape.y - pillH / 2));
-      includeRect(pillX, pillY, pillX + estTextW, pillY + pillH, 4 + marginPx);
-    }
-  }
-
-  if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
-    return null;
-  }
-
-  const clampedX = Math.max(0, Math.floor(minX));
-  const clampedY = Math.max(0, Math.floor(minY));
-  const clampedMaxX = Math.min(canvasWidth, Math.ceil(maxX));
-  const clampedMaxY = Math.min(canvasHeight, Math.ceil(maxY));
-
-  return {
-    x: clampedX,
-    y: clampedY,
-    width: Math.max(1, clampedMaxX - clampedX),
-    height: Math.max(1, clampedMaxY - clampedY)
-  };
-}
-
-/**
- * Unions the active game viewport bounds with any annotation bounds.
- * - If no annotations exist (or all annotations lie inside the game viewport), returns `gameBounds`
- *   so the exported screenshot/GIF is 100% true to the game's resolution without padding.
- * - If annotations extend into the empty scratch space, expands the bounds just enough to include them.
- */
-export function unionViewportAndAnnotationBounds(
-  gameBounds: ViewportCropBounds,
-  annotationBounds: ViewportCropBounds | null,
-  maxWidth: number,
-  maxHeight: number
-): ViewportCropBounds {
-  if (!annotationBounds) {
-    return gameBounds;
-  }
-
-  const minX = Math.max(0, Math.min(gameBounds.x, annotationBounds.x));
-  const minY = Math.max(0, Math.min(gameBounds.y, annotationBounds.y));
-  const maxX = Math.min(
-    maxWidth,
-    Math.max(gameBounds.x + gameBounds.width, annotationBounds.x + annotationBounds.width)
-  );
-  const maxY = Math.min(
-    maxHeight,
-    Math.max(gameBounds.y + gameBounds.height, annotationBounds.y + annotationBounds.height)
-  );
-
-  return {
-    x: minX,
-    y: minY,
-    width: Math.max(1, maxX - minX),
-    height: Math.max(1, maxY - minY)
-  };
 }
 

@@ -15,45 +15,99 @@
  */
 
 import {
-  getSessionId,
-  setSessionId,
-  onSessionChange,
   getWorkspacePath,
   setWorkspacePath,
   onWorkspaceChange,
-  getFullStudioUrl,
-  resolveWorkspaceUri,
-  syncWorkspaceFromHost,
-  fetchRecentSessions,
+  setCaptureUploadConfig,
+  clearCaptureUploadConfig,
+  clearAttachedChatContext,
+  fetchPlaytestSessionState,
   buildWasm,
   sendBugToChat,
+  attachBugToChat,
+  downloadCaptureFile,
   sendBuildErrorToChat,
+  attachBuildErrorToChat,
   sendStudioErrorToChat,
-  type BuildWasmFailure
+  savePreferences,
+  type BuildWasmFailure,
+  type EnvStatus,
+  type OpenPlaytestPayload,
+  type PlaytestStatePayload,
 } from '../utils/api.ts';
-import { FrameDvrBuffer } from '../engine/FrameDvrBuffer.ts';
+import {
+  getHostCapabilities,
+  getThemePreference,
+  normalizeThemePreference,
+  requestPlaytestDisplayMode,
+  setThemePreference,
+  type PlaytestHostCapabilities,
+  type StudioThemePreference,
+} from '../utils/mcpApp.ts';
 import {
   BugAnnotator,
   QA_COLOR_SWATCHES,
-  type AnnotationTool
+  type AnnotationTool,
 } from '../engine/BugAnnotator.ts';
 import { WasmRunner } from '../engine/WasmRunner.ts';
+import { detectActiveViewportBounds } from '../engine/ViewportBounds.ts';
 import {
-  encodeAnimatedGif,
-  gifBytesToDataUrl,
-  detectActiveViewportBounds,
-  type GifFrameInput
-} from '../engine/GifEncoder.ts';
-import { openStudioProjectModal } from './StudioModals.ts';
+  encodeMp4Video,
+  exportDvrVideoTrackToMp4,
+  computeVideoExportLayout,
+  H264FrameScrubber,
+  type Mp4FrameInput,
+} from '../engine/Mp4Encoder.ts';
+import { openStudioProjectModal, openStudioSettingsDialog } from './StudioModals.ts';
+import { ICONS, renderBrandLogoSvg } from './icons.ts';
+
+function escapeHtmlStatic(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 export class StudioNotifier {
   private static container: HTMLElement | null = null;
+  private static errorLogSink: ((line: string) => void) | null = null;
+  private static recoveryHandler: (() => Promise<void> | void) | null = null;
+
+  public static setErrorLogSink(sink: ((line: string) => void) | null): void {
+    this.errorLogSink = sink;
+  }
+
+  public static setRecoveryHandler(handler: (() => Promise<void> | void) | null): void {
+    this.recoveryHandler = handler;
+  }
+
+  private static emitErrorLog(message: string, detail?: string): void {
+    const line =
+      detail && detail.trim() && detail.trim() !== message.trim()
+        ? `${message}: ${detail.trim()}`
+        : message;
+    this.errorLogSink?.(line);
+  }
+
+  private static canSendErrorToChat(): boolean {
+    return getHostCapabilities().canMessage;
+  }
 
   private static getContainer(): HTMLElement {
     if (!this.container) {
-      this.container = document.createElement('div');
-      this.container.className = 'notification-container';
-      document.body.appendChild(this.container);
+      const existing = document.getElementById('toast-live-region');
+      if (existing) {
+        this.container = existing;
+      } else {
+        this.container = document.createElement('div');
+        this.container.id = 'toast-live-region';
+        this.container.className = 'notification-container';
+        this.container.setAttribute('role', 'status');
+        this.container.setAttribute('aria-live', 'polite');
+        this.container.setAttribute('aria-atomic', 'false');
+        document.body.appendChild(this.container);
+      }
     }
     return this.container;
   }
@@ -63,14 +117,14 @@ export class StudioNotifier {
     type: 'info' | 'success' | 'error' = 'info',
     duration = 4000,
     detail?: string
-  ): void {
+  ): () => void {
     const container = this.getContainer();
     const toast = document.createElement('div');
     toast.className = `notification-toast toast-${type}`;
 
     const icon = document.createElement('span');
     icon.className = 'toast-icon';
-    icon.textContent = type === 'success' ? '✓' : type === 'error' ? '⚠️' : 'ℹ';
+    icon.innerHTML = type === 'success' ? ICONS.check : type === 'error' ? ICONS.alert : ICONS.info;
 
     const content = document.createElement('div');
     content.className = 'toast-message';
@@ -80,36 +134,48 @@ export class StudioNotifier {
     titleEl.textContent = message;
     content.appendChild(titleEl);
 
+    let detailEl: HTMLPreElement | null = null;
     if (detail) {
-      const detailEl = document.createElement('pre');
+      detailEl = document.createElement('pre');
       detailEl.className = 'toast-detail';
       detailEl.textContent = detail;
       content.appendChild(detailEl);
     }
 
-    if (type === 'error') {
+    if (type === 'error' && this.canSendErrorToChat()) {
       const actionsRow = document.createElement('div');
       actionsRow.className = 'toast-actions';
 
       const sendAgentBtn = document.createElement('button');
       sendAgentBtn.type = 'button';
       sendAgentBtn.className = 'toast-send-agent-btn';
-      sendAgentBtn.textContent = '💬 Send to Agent';
-      sendAgentBtn.title = 'Send this error directly to the active Antigravity agent for diagnosis';
+      sendAgentBtn.innerHTML = `${ICONS.sendUp}<span>Send to Agent</span>`;
+      sendAgentBtn.setAttribute('aria-label', 'Send error to agent for diagnosis');
       sendAgentBtn.addEventListener('click', async () => {
         sendAgentBtn.disabled = true;
-        sendAgentBtn.textContent = 'Sending...';
+        sendAgentBtn.innerHTML = `${ICONS.spinner}<span>Sending...</span>`;
         try {
-          await sendStudioErrorToChat({
-            errorTitle: message,
-            errorDetail: detail || message,
-          });
-          sendAgentBtn.textContent = '✓ Sent to Agent';
+          await sendStudioErrorToChat({ errorTitle: message, errorDetail: detail || message });
+          sendAgentBtn.innerHTML = `${ICONS.check}<span>Sent to Agent</span>`;
           sendAgentBtn.classList.add('sent');
         } catch (err: any) {
           sendAgentBtn.disabled = false;
-          sendAgentBtn.textContent = '💬 Retry Send to Agent';
-          console.error('[StudioNotifier] Failed to send error to agent:', err);
+          sendAgentBtn.innerHTML = `${ICONS.sendUp}<span>Retry Send</span>`;
+          const errMsg = err?.message || String(err);
+          console.error('[StudioNotifier] Failed to send error to agent:', {
+            message,
+            error: errMsg,
+            raw: err,
+          });
+          this.emitErrorLog(`Send to Agent failed for "${message}"`, errMsg);
+          if (!detailEl) {
+            detailEl = document.createElement('pre');
+            detailEl.className = 'toast-detail';
+            content.insertBefore(detailEl, actionsRow);
+          }
+          detailEl.textContent = detail
+            ? `${detail}\n\n[Send to Agent failed]\n${errMsg}`
+            : `[Send to Agent failed]\n${errMsg}`;
         }
       });
 
@@ -118,9 +184,10 @@ export class StudioNotifier {
     }
 
     const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
     closeBtn.className = 'toast-close';
-    closeBtn.textContent = '✕';
-    closeBtn.title = 'Dismiss';
+    closeBtn.innerHTML = ICONS.close;
+    closeBtn.setAttribute('aria-label', 'Dismiss notification');
     closeBtn.onclick = () => toast.remove();
 
     toast.appendChild(icon);
@@ -131,13 +198,17 @@ export class StudioNotifier {
     if (duration > 0) {
       setTimeout(() => {
         toast.classList.add('toast-fade-out');
-        setTimeout(() => toast.remove(), 280);
+        setTimeout(() => toast.remove(), 240);
       }, duration);
     }
+
+    return () => {
+      toast.remove();
+    };
   }
 
-  public static info(message: string, duration = 3000): void {
-    this.show(message, 'info', duration);
+  public static info(message: string, duration = 3000): () => void {
+    return this.show(message, 'info', duration);
   }
 
   public static success(message: string, duration = 3800): void {
@@ -145,7 +216,12 @@ export class StudioNotifier {
   }
 
   public static error(message: string, detail?: string): void {
-    console.error('[Game Dev Studio Error]', message, detail || '');
+    console.error('[Game Dev Studio Error]', {
+      timestamp: new Date().toISOString(),
+      message,
+      detail: detail || '',
+    });
+    this.emitErrorLog(message, detail);
     this.show(message, 'error', 0, detail);
   }
 
@@ -158,7 +234,7 @@ export class StudioNotifier {
 
     const overlay = document.createElement('div');
     overlay.id = 'fatal-error-overlay';
-    overlay.className = 'modal-overlay fatal-overlay';
+    overlay.className = 'modal-overlay';
     overlay.setAttribute('role', 'alertdialog');
     overlay.setAttribute('aria-modal', 'true');
 
@@ -169,21 +245,21 @@ export class StudioNotifier {
     const detailLines = [
       context ? `[Context] ${context}` : '',
       errorMessage,
-      errorStack && errorStack !== errorMessage ? errorStack : ''
+      errorStack && errorStack !== errorMessage ? errorStack : '',
     ]
       .filter(Boolean)
       .join('\n\n');
 
     overlay.innerHTML = `
       <div class="fatal-dialog">
-        <div class="fatal-icon">🚨</div>
+        <div class="fatal-icon-wrap">${ICONS.alert}</div>
         <h2 class="fatal-title"></h2>
-        <p class="fatal-desc">A critical error occurred in Game Dev Studio. Failed fast with full diagnostics:</p>
+        <p class="fatal-desc">A critical error occurred in Game Dev Studio. Failed fast with diagnostics:</p>
         <pre class="fatal-pre"></pre>
         <div class="fatal-actions">
-          <button type="button" class="btn btn-send-chat" id="fatal-send-agent-btn">💬 Send to Agent</button>
-          <button type="button" class="btn btn-danger" id="fatal-reload-btn">Reload Studio</button>
-          <button type="button" class="btn btn-outline" id="fatal-dismiss-btn">Dismiss (Esc)</button>
+          ${this.canSendErrorToChat() ? `<button type="button" class="btn btn-sm btn-primary" id="fatal-send-agent-btn">${ICONS.sendUp}<span>Send to Agent</span></button>` : ''}
+          <button type="button" class="btn btn-sm btn-danger" id="fatal-reconnect-btn">Reconnect &amp; Reset</button>
+          <button type="button" class="btn btn-sm btn-outline" id="fatal-dismiss-btn">Dismiss (Esc)</button>
         </div>
       </div>
     `;
@@ -209,26 +285,167 @@ export class StudioNotifier {
     fatalSendBtn?.addEventListener('click', async () => {
       if (!fatalSendBtn) return;
       fatalSendBtn.disabled = true;
-      fatalSendBtn.textContent = 'Sending...';
+      fatalSendBtn.innerHTML = `${ICONS.spinner}<span>Sending...</span>`;
       try {
-        await sendStudioErrorToChat({
-          errorTitle: title,
-          errorDetail: detailLines,
-        });
-        fatalSendBtn.textContent = '✓ Sent to Agent';
+        await sendStudioErrorToChat({ errorTitle: title, errorDetail: detailLines });
+        fatalSendBtn.innerHTML = `${ICONS.check}<span>Sent to Agent</span>`;
       } catch (err) {
         fatalSendBtn.disabled = false;
-        fatalSendBtn.textContent = '💬 Retry Send to Agent';
+        fatalSendBtn.innerHTML = `${ICONS.sendUp}<span>Retry Send</span>`;
         console.error('[StudioNotifier] Failed to send fatal error to agent:', err);
       }
     });
 
-    overlay.querySelector('#fatal-reload-btn')?.addEventListener('click', () => {
-      window.location.reload();
+    const reconnectBtn = overlay.querySelector('#fatal-reconnect-btn') as HTMLButtonElement | null;
+    reconnectBtn?.addEventListener('click', async () => {
+      if (!reconnectBtn) return;
+      if (!this.recoveryHandler) {
+        cleanup();
+        return;
+      }
+      reconnectBtn.disabled = true;
+      reconnectBtn.textContent = 'Reconnecting...';
+      try {
+        await this.recoveryHandler();
+        cleanup();
+      } catch (err) {
+        reconnectBtn.disabled = false;
+        reconnectBtn.textContent = 'Retry Reconnect';
+        const errText = err instanceof Error ? err.message : String(err);
+        if (preNode) {
+          preNode.textContent = `${detailLines}\n\n[Reconnect failed]\n${errText}`;
+        }
+        console.error('[StudioNotifier] Recovery reconnect failed:', err);
+      }
     });
     overlay.querySelector('#fatal-dismiss-btn')?.addEventListener('click', cleanup);
 
     document.body.appendChild(overlay);
+  }
+}
+
+class FloatingTooltipController {
+  private readonly tipEl: HTMLElement;
+  private activeTarget: HTMLElement | null = null;
+
+  constructor() {
+    let existing = document.getElementById('floating-tip');
+    if (!existing) {
+      existing = document.createElement('div');
+      existing.id = 'floating-tip';
+      existing.setAttribute('role', 'tooltip');
+      existing.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(existing);
+    }
+    this.tipEl = existing;
+    this.bindGlobalListeners();
+  }
+
+  private bindGlobalListeners(): void {
+    const hoverCapable = () =>
+      typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover)').matches;
+
+    document.addEventListener(
+      'pointerenter',
+      (e) => {
+        if (!hoverCapable()) return;
+        const target = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
+        if (target) {
+          this.show(target);
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      'pointerleave',
+      (e) => {
+        const target = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
+        if (target && target === this.activeTarget) {
+          this.hide();
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      'pointerdown',
+      () => {
+        this.hide();
+      },
+      true
+    );
+
+    document.addEventListener(
+      'focusin',
+      (e) => {
+        const target = (e.target as HTMLElement | null)?.closest?.('[data-tip]') as HTMLElement | null;
+        if (target && target.matches(':focus-visible')) {
+          this.show(target);
+        }
+      },
+      true
+    );
+
+    document.addEventListener(
+      'focusout',
+      () => {
+        this.hide();
+      },
+      true
+    );
+
+    window.addEventListener('scroll', () => this.hide(), true);
+    window.addEventListener('resize', () => this.hide());
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.hide();
+    });
+  }
+
+  public show(target: HTMLElement): void {
+    const text = target.getAttribute('data-tip');
+    if (!text) {
+      this.hide();
+      return;
+    }
+    const kbd = target.getAttribute('data-kbd');
+    const axis = target.getAttribute('data-axis') || 'bottom';
+
+    this.activeTarget = target;
+    this.tipEl.innerHTML = kbd
+      ? `<span>${escapeHtmlStatic(text)}</span><kbd>${escapeHtmlStatic(kbd)}</kbd>`
+      : `<span>${escapeHtmlStatic(text)}</span>`;
+    this.tipEl.setAttribute('aria-hidden', 'false');
+    this.tipEl.classList.add('visible');
+
+    const rect = target.getBoundingClientRect();
+    const tipRect = this.tipEl.getBoundingClientRect();
+    const gap = 7;
+    const pad = 8;
+
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    let top =
+      axis === 'top'
+        ? rect.top - tipRect.height - gap
+        : rect.bottom + gap;
+
+    if (axis === 'top' && top < pad) {
+      top = rect.bottom + gap;
+    } else if (axis !== 'top' && top + tipRect.height > window.innerHeight - pad) {
+      top = rect.top - tipRect.height - gap;
+    }
+
+    left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+    top = Math.max(pad, Math.min(window.innerHeight - tipRect.height - pad, top));
+
+    this.tipEl.style.left = `${Math.round(left)}px`;
+    this.tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  public hide(): void {
+    this.activeTarget = null;
+    this.tipEl.classList.remove('visible');
+    this.tipEl.setAttribute('aria-hidden', 'true');
   }
 }
 
@@ -237,17 +454,29 @@ export class PlaytestStudioUI {
   private annotationBarEl: HTMLElement;
   private viewportEl: HTMLElement;
   private bugBarEl: HTMLElement;
+  private readonly tooltipCtrl: FloatingTooltipController;
 
-  public readonly dvrBuffer: FrameDvrBuffer;
   public readonly annotator: BugAnnotator;
   public readonly runner: WasmRunner;
+  private readonly h264Scrubber = new H264FrameScrubber();
 
   private activePkg = '.';
+  private discoveredPackages: string[] = ['.'];
   private activeDvrIndex = 0;
+  private dvrDurationSec = 30;
+  private pauseSyncPromise: Promise<void> | null = null;
   private keypadVisible = false;
   private logsDrawerVisible = false;
   private isBuilding = false;
+  private isDockBusy = false;
   private lastBuildFailure: BuildWasmFailure | null = null;
+  private hostCaps: PlaytestHostCapabilities = getHostCapabilities();
+  private envStatus: EnvStatus | undefined;
+
+  // Zone 4 Agent Dock state
+  private captureMode: 'frame' | 'clip' = 'frame';
+  private includeLogs = true;
+  private attachedSummary: string | null = null;
 
   private runnerMountEl!: HTMLElement;
   private annotationStageEl!: HTMLElement;
@@ -268,13 +497,12 @@ export class PlaytestStudioUI {
     this.annotationBarEl = containers.annotationBarEl;
     this.viewportEl = containers.viewportEl;
     this.bugBarEl = containers.bugBarEl;
-
-    this.dvrBuffer = new FrameDvrBuffer(250, 40);
+    this.tooltipCtrl = new FloatingTooltipController();
 
     this.renderHeader();
     this.renderAnnotationBar();
     this.renderViewport();
-    this.renderBugReportBar();
+    this.renderAgentDock();
 
     const baseCanvas = this.viewportEl.querySelector(
       '#annotation-base-canvas'
@@ -288,21 +516,18 @@ export class PlaytestStudioUI {
       overlayCanvas,
       width: 640,
       height: 360,
-      onHistoryChange: () => this.updateAnnotationControlsUI()
+      onHistoryChange: () => this.updateAnnotationControlsUI(),
     });
 
-    this.runner = new WasmRunner(this.runnerMountEl, this.dvrBuffer, {
+    this.runner = new WasmRunner(this.runnerMountEl, {
       onFrameRecorded: () => {
-        this.activeDvrIndex = Math.max(0, this.dvrBuffer.length - 1);
+        const total = this.getDvrTotalFrames();
+        this.activeDvrIndex = Math.max(0, total - 1);
         this.updateDvrScrubberUI();
         if (this.runner.isPaused() && this.annotator.getShapes().length === 0) {
-          const latest = this.dvrBuffer.getLatestFrame();
-          if (latest) {
-            void this.annotator.loadBaseFrameDataUrl(
-              latest.dataUrl,
-              latest.width,
-              latest.height
-            );
+          const liveCanvas = this.runner.getFrozenCanvas();
+          if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
+            this.annotator.loadBaseFromCanvas(liveCanvas);
           }
         }
       },
@@ -318,196 +543,469 @@ export class PlaytestStudioUI {
       onPanic: (message, allLogs) => {
         this.updateLogsUI(allLogs);
         this.showRuntimePanicView(message);
-      }
+      },
     });
+    StudioNotifier.setErrorLogSink((line) => this.runner.appendLog('error', line));
 
     this.bindEvents();
-    void this.syncSessionAndWorkspaceFromServer();
+    this.setHostCapabilities(this.hostCaps);
+    this.syncDockUI();
   }
 
-  private async applyWorkspaceUri(workspaceUri: string): Promise<boolean> {
-    if (!workspaceUri || !workspaceUri.trim()) {
-      return false;
+  public setHostCapabilities(caps: PlaytestHostCapabilities): void {
+    this.hostCaps = caps;
+    this.updateChatCapabilitiesUI();
+  }
+
+  private hasActionableContext(): boolean {
+    return this.runner.isRunning() || this.lastBuildFailure !== null;
+  }
+
+  private isBuildErrorMode(): boolean {
+    return this.lastBuildFailure !== null && !this.runner.isRunning();
+  }
+
+  private updateChatCapabilitiesUI(): void {
+    const { canFullscreen, displayMode } = this.hostCaps;
+
+    const fullscreenBtn = this.headerEl.querySelector(
+      '#btn-fullscreen-toggle'
+    ) as HTMLButtonElement | null;
+    if (fullscreenBtn) {
+      const isFs = displayMode === 'fullscreen';
+      fullscreenBtn.classList.toggle('hidden', !canFullscreen);
+      fullscreenBtn.disabled = !canFullscreen;
+      fullscreenBtn.innerHTML = isFs ? ICONS.exitFullscreen : ICONS.fullscreen;
+      const tip = isFs ? 'Exit Fullscreen' : 'Fullscreen Playtest';
+      fullscreenBtn.setAttribute('data-tip', tip);
+      fullscreenBtn.setAttribute('aria-label', tip);
+      fullscreenBtn.setAttribute('aria-pressed', String(isFs));
     }
-    try {
-      const resolved = await resolveWorkspaceUri(workspaceUri);
-      if (resolved.workspace) {
-        setWorkspacePath(resolved.workspace);
+
+    const sendBuildErrBtn = this.viewportEl.querySelector(
+      '#btn-send-build-error'
+    ) as HTMLButtonElement | null;
+    if (sendBuildErrBtn) {
+      sendBuildErrBtn.classList.toggle('hidden', !this.hostCaps.canMessage);
+      sendBuildErrBtn.disabled = !this.hostCaps.canMessage;
+    }
+
+    this.syncDockUI();
+  }
+
+  private syncDockUI(): void {
+    const { canMessage, canUpdateModelContext, canDownloadFile } = this.hostCaps;
+    const hasAnyDockCap = canMessage || canUpdateModelContext || canDownloadFile;
+    this.bugBarEl.classList.toggle('hidden', !hasAnyDockCap);
+
+    const actionable = this.hasActionableContext();
+    const buildErrMode = this.isBuildErrorMode();
+    const canCaptureGame = this.runner.isRunning();
+
+    // (a) Conditional 24px Attached-State Banner
+    const attachedBanner = this.bugBarEl.querySelector('#dock-attached-banner') as HTMLElement | null;
+    const attachedLabel = this.bugBarEl.querySelector('#dock-attached-label') as HTMLElement | null;
+    if (attachedBanner && attachedLabel) {
+      const showAttached = Boolean(this.attachedSummary && canUpdateModelContext);
+      attachedBanner.classList.toggle('hidden', !showAttached);
+      attachedLabel.textContent = this.attachedSummary
+        ? `Attached to next chat message · ${this.attachedSummary}`
+        : 'Attached to next chat message';
+    }
+
+    // (b) M3 Input Chip Context Tray
+    const buildErrChip = this.bugBarEl.querySelector('#chip-build-error') as HTMLButtonElement | null;
+    const frameChip = this.bugBarEl.querySelector('#chip-frame') as HTMLButtonElement | null;
+    const clipGroup = this.bugBarEl.querySelector('#chip-clip-group') as HTMLElement | null;
+    const clipChip = this.bugBarEl.querySelector('#chip-clip') as HTMLButtonElement | null;
+    const dvrSelect = this.bugBarEl.querySelector('#dvr-duration-select') as HTMLSelectElement | null;
+    const logsChip = this.bugBarEl.querySelector('#chip-logs') as HTMLButtonElement | null;
+    const downloadBtn = this.bugBarEl.querySelector('#btn-dock-download') as HTMLButtonElement | null;
+
+    if (buildErrChip) {
+      buildErrChip.classList.toggle('hidden', !buildErrMode);
+      buildErrChip.setAttribute('aria-pressed', String(buildErrMode));
+      buildErrChip.disabled = this.isDockBusy;
+    }
+
+    if (frameChip) {
+      const frameActive = canCaptureGame && this.captureMode === 'frame';
+      frameChip.setAttribute('aria-pressed', String(frameActive));
+      frameChip.disabled = !canCaptureGame || this.isDockBusy;
+    }
+
+    if (clipChip && clipGroup) {
+      const clipActive = canCaptureGame && this.captureMode === 'clip';
+      clipChip.setAttribute('aria-pressed', String(clipActive));
+      clipChip.disabled = !canCaptureGame || this.isDockBusy;
+      clipGroup.classList.toggle('active', clipActive);
+    }
+
+    if (dvrSelect) {
+      dvrSelect.disabled = !canCaptureGame || this.isDockBusy;
+      const targetVal = String(this.dvrDurationSec);
+      if (dvrSelect.value !== targetVal) {
+        const hasOpt = Array.from(dvrSelect.options).some((opt) => opt.value === targetVal);
+        if (!hasOpt) {
+          const opt = document.createElement('option');
+          opt.value = targetVal;
+          opt.textContent = `${this.dvrDurationSec}s`;
+          dvrSelect.appendChild(opt);
+        }
+        dvrSelect.value = targetVal;
       }
-      this.activePkg = '.';
-      this.updateHeaderInputsUI();
-      return Boolean(resolved.hasGoMod);
-    } catch (err) {
-      console.warn('[PlaytestStudioUI] Failed to resolve workspace URI:', err);
-      return false;
+    }
+
+    if (logsChip) {
+      logsChip.setAttribute('aria-pressed', String(canCaptureGame && this.includeLogs));
+      logsChip.disabled = !canCaptureGame || this.isDockBusy;
+    }
+
+    if (downloadBtn) {
+      downloadBtn.classList.toggle('hidden', !canDownloadFile);
+      downloadBtn.disabled = !canDownloadFile || !canCaptureGame || this.isDockBusy;
+      const dlTip =
+        this.captureMode === 'clip'
+          ? `Save ${this.dvrDurationSec}s DVR Clip (.mp4)`
+          : 'Save Annotated Frame (.png)';
+      downloadBtn.setAttribute('data-tip', dlTip);
+      downloadBtn.setAttribute('aria-label', dlTip);
+    }
+
+    // (c) Composer + Strictly 2 Action Buttons (Attach & Send)
+    const composer = this.bugBarEl.querySelector('#bug-note-input') as HTMLTextAreaElement | null;
+    const attachBtn = this.bugBarEl.querySelector('#btn-dock-attach') as HTMLButtonElement | null;
+    const sendBtn = this.bugBarEl.querySelector('#btn-dock-send') as HTMLButtonElement | null;
+
+    if (composer) {
+      composer.placeholder = buildErrMode
+        ? 'Add context about this build error...'
+        : canCaptureGame
+          ? 'Describe bug or note...'
+          : 'Run a game to capture frames, clips, or logs...';
+    }
+
+    if (attachBtn) {
+      attachBtn.classList.toggle('hidden', !canUpdateModelContext);
+      attachBtn.disabled = !canUpdateModelContext || !actionable || this.isDockBusy;
+      const attachTip = buildErrMode
+        ? 'Attach Build Error to next chat message'
+        : this.captureMode === 'clip'
+          ? `Attach ${this.dvrDurationSec}s DVR Clip to next chat message`
+          : 'Attach Annotated Frame to next chat message';
+      attachBtn.setAttribute('data-tip', attachTip);
+      attachBtn.setAttribute('aria-label', `${attachTip} (Shift+Cmd+Enter)`);
+    }
+
+    if (sendBtn) {
+      sendBtn.classList.toggle('hidden', !canMessage);
+      sendBtn.disabled = !canMessage || !actionable || this.isDockBusy;
+      const sendTip = buildErrMode
+        ? 'Send Build Error to chat now'
+        : this.captureMode === 'clip'
+          ? `Send ${this.dvrDurationSec}s DVR Clip to chat`
+          : 'Send Annotated Frame to chat';
+      sendBtn.setAttribute('data-tip', sendTip);
+      sendBtn.setAttribute('aria-label', `${sendTip} (Cmd+Enter)`);
     }
   }
 
-  private async syncSessionAndWorkspaceFromServer(): Promise<void> {
-    await syncWorkspaceFromHost();
+  public applyOpenPlaytestPayload(payload: OpenPlaytestPayload): void {
+    if (typeof payload.runnerOrigin === 'string' && payload.runnerOrigin.trim()) {
+      this.runner.setTrustedRunnerOrigin(payload.runnerOrigin);
+    }
+    if (typeof payload.workspace === 'string') {
+      setWorkspacePath(payload.workspace);
+    }
+    if (Array.isArray(payload.packages) && payload.packages.length > 0) {
+      this.discoveredPackages = [...payload.packages];
+    }
+    if (typeof payload.pkg === 'string' && payload.pkg.trim()) {
+      this.activePkg = payload.pkg.trim();
+    } else if (!this.activePkg) {
+      this.activePkg = '.';
+    }
+    if (typeof payload.muted === 'boolean') {
+      this.applyMutedState(payload.muted);
+    }
+    if (typeof payload.dvrDurationSec === 'number' && payload.dvrDurationSec > 0) {
+      this.setDvrDurationSec(payload.dvrDurationSec, false);
+    }
+    if (payload.theme) {
+      setThemePreference(normalizeThemePreference(payload.theme));
+    }
     this.updateHeaderInputsUI();
-    this.updateSessionBadgeUI();
+
+    if (payload.autoBuild && getWorkspacePath().trim() && !this.isBuilding) {
+      void this.handleBuildAndRun();
+    }
   }
 
+  public applyPlaytestState(state: PlaytestStatePayload): void {
+    if (typeof state.captureUploadUrl === 'string' && typeof state.uploadToken === 'string') {
+      setCaptureUploadConfig(state.captureUploadUrl, state.uploadToken);
+    }
+    if (typeof state.runnerOrigin === 'string' && state.runnerOrigin.trim()) {
+      this.runner.setTrustedRunnerOrigin(state.runnerOrigin);
+    }
+    if (state.envStatus) {
+      this.envStatus = state.envStatus;
+    }
+    if (Array.isArray(state.packages) && state.packages.length > 0) {
+      this.discoveredPackages = [...state.packages];
+    }
+    if (!getWorkspacePath().trim() && typeof state.workspace === 'string' && state.workspace.trim()) {
+      setWorkspacePath(state.workspace);
+      if (typeof state.pkg === 'string' && state.pkg.trim()) {
+        this.activePkg = state.pkg.trim();
+      }
+    }
+    if (typeof state.muted === 'boolean') {
+      this.applyMutedState(state.muted);
+    }
+    if (typeof state.dvrDurationSec === 'number' && state.dvrDurationSec > 0) {
+      this.setDvrDurationSec(state.dvrDurationSec, false);
+    }
+    if (state.theme) {
+      setThemePreference(normalizeThemePreference(state.theme));
+    }
+    this.updateHeaderInputsUI();
+  }
+
+  private applyMutedState(muted: boolean): void {
+    this.runner.setMuted(muted);
+    const muteBtn = this.headerEl.querySelector('#btn-mute-toggle') as HTMLButtonElement | null;
+    if (muteBtn) {
+      muteBtn.innerHTML = muted ? ICONS.volumeOff : ICONS.volume;
+      muteBtn.setAttribute('aria-pressed', String(muted));
+      const tip = muted ? 'Unmute Game Audio' : 'Mute Game Audio';
+      muteBtn.setAttribute('data-tip', tip);
+      muteBtn.setAttribute('aria-label', tip);
+    }
+  }
+
+  public resetStudioState(): void {
+    this.isBuilding = false;
+    this.isDockBusy = false;
+    this.pauseSyncPromise = null;
+    this.activeDvrIndex = 0;
+    this.attachedSummary = null;
+    this.h264Scrubber.cancel();
+    clearCaptureUploadConfig();
+    this.annotator.resetHistory();
+    this.showReadyStateView();
+    this.setBuildButtonsLoading(false);
+    this.updateDvrScrubberUI();
+    this.updateChatCapabilitiesUI();
+  }
+
+  public teardown(): void {
+    this.isBuilding = false;
+    this.isDockBusy = false;
+    this.pauseSyncPromise = null;
+    this.h264Scrubber.cancel();
+    this.runner.destroy();
+    clearCaptureUploadConfig();
+  }
+
+  /**
+   * Compact project pill text: shows only <dir> when pkg is `.`, or `<dir> (<pkg>)` when distinct.
+   */
   private formatProjectBadgeLabel(workspacePath: string, pkg: string): string {
     const trimmed = (workspacePath || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-      return 'No project selected';
+      return 'Open Project';
     }
     const parts = trimmed.split('/').filter(Boolean);
     const baseName = parts[parts.length - 1] || trimmed;
     const cleanPkg = (pkg || '.').trim() || '.';
-    return `${baseName} (${cleanPkg})`;
+    return cleanPkg === '.' ? baseName : `${baseName} (${cleanPkg})`;
   }
 
   private openProjectPicker(): void {
+    this.tooltipCtrl.hide();
     openStudioProjectModal({
       currentWorkspace: getWorkspacePath(),
       currentPkg: this.activePkg,
       onSelectProject: (workspacePath: string, pkg: string) => {
         setWorkspacePath(workspacePath);
         this.activePkg = (pkg || '.').trim() || '.';
+        if (!this.discoveredPackages.includes(this.activePkg)) {
+          this.discoveredPackages = [this.activePkg];
+        }
         this.updateHeaderInputsUI();
+        void savePreferences({ workspace: workspacePath, pkg: this.activePkg }).catch((err) => {
+          console.warn('[PlaytestStudioUI] Failed to persist project selection:', err);
+        });
         StudioNotifier.info(
           `Selected project: ${this.formatProjectBadgeLabel(workspacePath, this.activePkg)}`,
           2400
         );
-      }
+      },
+    });
+  }
+
+  private openSettings(): void {
+    this.tooltipCtrl.hide();
+    openStudioSettingsDialog({
+      workspace: getWorkspacePath(),
+      pkg: this.activePkg,
+      packages: this.discoveredPackages,
+      dvrDurationSec: this.dvrDurationSec,
+      muted: this.runner.isMuted(),
+      theme: getThemePreference(),
+      envStatus: this.envStatus,
+      refreshEnvStatus: async () => {
+        if (!this.hostCaps.canCallServerTools) return this.envStatus;
+        const fresh = await fetchPlaytestSessionState();
+        if (fresh.envStatus) {
+          this.envStatus = fresh.envStatus;
+        }
+        return this.envStatus;
+      },
+      onPkgChange: async (nextPkg: string) => {
+        this.activePkg = (nextPkg || '.').trim() || '.';
+        this.updateHeaderInputsUI();
+        await savePreferences({ pkg: this.activePkg });
+      },
+      onDvrDurationChange: async (sec: number) => {
+        this.setDvrDurationSec(sec, false);
+        await savePreferences({ dvrDurationSec: this.dvrDurationSec });
+      },
+      onMutedChange: async (muted: boolean) => {
+        this.applyMutedState(muted);
+        await savePreferences({ muted });
+      },
+      onThemeChange: async (theme: StudioThemePreference) => {
+        setThemePreference(theme);
+        await savePreferences({ theme });
+      },
     });
   }
 
   private renderHeader(): void {
     const ws = getWorkspacePath();
     const badgeLabel = this.formatProjectBadgeLabel(ws, this.activePkg);
-    const badgeTooltip = ws
-      ? `${ws} (${this.activePkg || '.'}) — Click to switch project`
-      : 'Click to open a Go game project';
+    const badgeTip = ws
+      ? `${ws} (${this.activePkg || '.'})`
+      : 'Open a Go Ebitengine project';
 
     this.headerEl.innerHTML = `
-      <div class="header-left">
+      <div class="zone-top-left">
         <button
           type="button"
           id="btn-home-ready"
-          class="app-brand brand-home-btn"
-          data-tooltip="Return to Ready Card / Stop Game"
-          title="Return to Ready Card / Stop Game"
-          aria-label="Return to Ready Card"
+          class="brand-home-btn"
+          data-tip="Return to Ready Card"
+          data-axis="bottom"
+          aria-label="Game Dev Studio Home"
         >
-          <span class="brand-logo" aria-hidden="true">🕹️</span>
+          ${renderBrandLogoSvg(20, 'hdr')}
+          <span class="brand-wordmark hide-narrow">Game Studio</span>
         </button>
 
-        <div class="workspace-controls">
-          <input
-            type="hidden"
-            id="workspace-input"
-            value="${this.escapeAttr(ws)}"
-          />
-          <button
-            type="button"
-            id="btn-open-project"
-            class="btn btn-sm btn-outline btn-header-action"
-            data-tooltip="Open Go Game Project &amp; Package"
-            title="Open Go Game Project &amp; Package"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span class="btn-label">Open Project</span>
-          </button>
-          <button
-            type="button"
-            id="playtest-project-label"
-            class="btn btn-sm btn-ghost"
-            style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--studio-border);"
-            title="${this.escapeAttr(badgeTooltip)}"
-            aria-label="Active Go project and package"
-          >
-            ${this.escapeHtml(badgeLabel)}
-          </button>
+        <button
+          type="button"
+          id="playtest-project-label"
+          class="project-pill"
+          data-tip="${this.escapeAttr(badgeTip)}"
+          data-axis="bottom"
+          aria-label="Open Go project and package"
+        >
+          <span id="playtest-project-text" class="project-pill-text">${this.escapeHtml(badgeLabel)}</span>
+        </button>
+      </div>
+
+      <div class="zone-top-right" role="toolbar" focusgroup="toolbar wrap" aria-label="Playtest controls">
+        <div class="palette-group" role="group" aria-label="Playback and overlays">
           <button
             type="button"
             id="btn-build-run"
-            class="btn btn-primary btn-sm"
-            data-tooltip="Compile Go to WASM &amp; Launch (GOOS=js GOARCH=wasm)"
-            title="Compile Go to WASM &amp; Launch (GOOS=js GOARCH=wasm)"
+            class="icon-btn icon-btn-primary"
+            data-tip="Compile &amp; Run Go WASM"
+            data-axis="bottom"
+            aria-label="Compile and Run Go WASM"
           >
-            <span id="build-btn-label">🚀 Run</span>
+            ${ICONS.play}
+          </button>
+
+          <button
+            type="button"
+            id="btn-pause-toggle"
+            class="icon-btn icon-btn-warning"
+            disabled
+            aria-pressed="false"
+            data-tip="Pause &amp; Open DVR"
+            data-kbd="F8"
+            data-axis="bottom"
+            aria-label="Pause and Open DVR (F8)"
+          >
+            ${ICONS.pause}
+          </button>
+
+          <button
+            type="button"
+            id="btn-mute-toggle"
+            class="icon-btn"
+            aria-pressed="false"
+            data-tip="Mute Game Audio"
+            data-axis="bottom"
+            aria-label="Mute Game Audio"
+          >
+            ${ICONS.volume}
+          </button>
+
+          <button
+            type="button"
+            id="btn-logs-toggle"
+            class="icon-btn icon-btn-badge"
+            aria-pressed="false"
+            data-tip="WASM Console Logs"
+            data-axis="bottom"
+            aria-label="Toggle WASM Console Logs"
+          >
+            ${ICONS.terminal}
+            <span id="logs-count-badge" class="badge-count">0</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-keypad-toggle"
+            class="icon-btn"
+            aria-pressed="false"
+            data-tip="Virtual Gamepad"
+            data-axis="bottom"
+            aria-label="Toggle On-Screen Virtual Gamepad"
+          >
+            ${ICONS.gamepad}
+          </button>
+
+          <button
+            type="button"
+            id="btn-fullscreen-toggle"
+            class="icon-btn hidden"
+            aria-pressed="false"
+            data-tip="Fullscreen Playtest"
+            data-axis="bottom"
+            aria-label="Toggle Fullscreen Playtest"
+          >
+            ${ICONS.fullscreen}
           </button>
         </div>
-      </div>
-
-      <div class="header-right">
-        <button
-          type="button"
-          id="btn-pause-toggle"
-          class="btn btn-outline btn-sm"
-          disabled
-          data-tooltip="Freeze Frame &amp; Annotate Bug (\` or F8)"
-          title="Freeze Frame &amp; Annotate Bug (\` or F8)"
-        >
-          <span id="pause-btn-label">⏸️ Pause</span>
-        </button>
 
         <button
           type="button"
-          id="btn-keypad-toggle"
-          class="btn btn-ghost btn-icon"
-          data-tooltip="Virtual Gamepad (WASD / Arrows / Space)"
-          title="Toggle On-Screen Virtual Gamepad (WASD / Arrows / Space)"
-          aria-label="Toggle On-Screen Virtual Gamepad"
+          id="btn-open-settings"
+          class="icon-btn"
+          data-tip="Settings"
+          data-kbd="⌘,"
+          data-axis="bottom"
+          aria-label="Settings (Cmd+,)"
         >
-          <span>🎮</span>
+          ${ICONS.settings}
         </button>
-
-        <button
-          type="button"
-          id="btn-mute-toggle"
-          class="btn btn-ghost btn-icon"
-          data-tooltip="Mute / Unmute Game Audio"
-          title="Mute / Unmute Game Audio"
-          aria-label="Mute or Unmute Game Audio"
-        >
-          <span id="mute-btn-label">🔊</span>
-        </button>
-
-        <button
-          type="button"
-          id="btn-logs-toggle"
-          class="btn btn-ghost btn-icon-badge"
-          data-tooltip="WASM Console &amp; Stderr Logs"
-          title="Toggle WASM Console &amp; Stderr Logs"
-          aria-label="Toggle WASM Console and Stderr Logs"
-        >
-          <span>📟</span>
-          <span id="logs-count-badge" class="badge-pill">0</span>
-        </button>
-
-        <button
-          type="button"
-          id="btn-session-badge"
-          class="session-badge disconnected"
-          data-tooltip="Active Antigravity Session (Click to switch)"
-          title="Active Antigravity Session (Click to switch)"
-          aria-label="Switch Antigravity Session"
-        >
-          <span class="status-dot offline"></span>
-          <span>🔗</span>
-          <span id="session-badge-text" class="sr-only">Standalone</span>
-        </button>
-
-        <a
-          id="btn-full-studio"
-          href="${this.escapeAttr(getFullStudioUrl())}"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="btn btn-ghost btn-icon preview-only-btn"
-          data-tooltip="Open Game Dev Studio in Browser Tab"
-          title="Open Game Dev Studio in Browser Tab"
-          aria-label="Open Game Dev Studio in Browser Tab"
-        >
-          <span>↗️</span>
-        </a>
       </div>
     `;
-    this.updateSessionBadgeUI();
   }
 
   private renderAnnotationBar(): void {
@@ -515,107 +1013,112 @@ export class PlaytestStudioUI {
       (s, idx) => `
         <button
           type="button"
-          class="qa-color-swatch ${idx === 0 ? 'active' : ''}"
+          class="qa-color-swatch"
           data-color="${s.hex}"
           style="background-color: ${s.hex};"
-          data-tooltip="Color: ${s.name} (${s.hex})"
-          title="Annotation Color: ${s.name} (${s.hex})"
-          aria-label="Annotation color ${s.name}"
+          aria-pressed="${String(idx === 0)}"
+          data-tip="${this.escapeAttr(s.name)}"
+          data-axis="bottom"
+          aria-label="Annotation color ${this.escapeAttr(s.name)}"
         ></button>
       `
     ).join('');
 
     this.annotationBarEl.innerHTML = `
-      <div class="annotation-tools-group" role="toolbar" aria-label="Bug Annotation Tools">
-        <button
-          type="button"
-          class="ann-tool-btn btn-icon"
-          data-tool="pen"
-          data-tooltip="Freehand Pen (P)"
-          title="Freehand Pen (P)"
-          aria-label="Freehand Pen Tool (P)"
-        >
-          <span>✏️</span>
-        </button>
-        <button
-          type="button"
-          class="ann-tool-btn btn-icon"
-          data-tool="arrow"
-          data-tooltip="Pointing Arrow Callout (A)"
-          title="Pointing Arrow Callout (A)"
-          aria-label="Pointing Arrow Tool (A)"
-        >
-          <span>🏹</span>
-        </button>
-        <button
-          type="button"
-          class="ann-tool-btn btn-icon active"
-          data-tool="box"
-          data-tooltip="Bounding Box Callout (B)"
-          title="Bounding Box Callout (B)"
-          aria-label="Bounding Box Tool (B)"
-        >
-          <span>🔲</span>
-        </button>
-        <button
-          type="button"
-          class="ann-tool-btn btn-icon"
-          data-tool="text"
-          data-tooltip="Text Label Callout (T)"
-          title="Text Label Callout (T)"
-          aria-label="Text Label Tool (T)"
-        >
-          <span>🏷️</span>
-        </button>
+      <div class="strip-cluster" role="toolbar" focusgroup="toolbar wrap" aria-label="DVR annotation tools">
+        <div class="palette-group" role="group" aria-label="Annotation tools">
+          <button
+            type="button"
+            class="icon-btn ann-tool-btn"
+            data-tool="box"
+            aria-pressed="true"
+            data-tip="Bounding Box"
+            data-kbd="B"
+            data-axis="bottom"
+            aria-label="Bounding Box Tool (B)"
+          >${ICONS.box}</button>
+          <button
+            type="button"
+            class="icon-btn ann-tool-btn"
+            data-tool="arrow"
+            aria-pressed="false"
+            data-tip="Pointer Arrow"
+            data-kbd="A"
+            data-axis="bottom"
+            aria-label="Pointer Arrow Tool (A)"
+          >${ICONS.arrow}</button>
+          <button
+            type="button"
+            class="icon-btn ann-tool-btn"
+            data-tool="pen"
+            aria-pressed="false"
+            data-tip="Freehand Pen"
+            data-kbd="P"
+            data-axis="bottom"
+            aria-label="Freehand Pen Tool (P)"
+          >${ICONS.pen}</button>
+          <button
+            type="button"
+            class="icon-btn ann-tool-btn"
+            data-tool="text"
+            aria-pressed="false"
+            data-tip="Callout Note"
+            data-kbd="T"
+            data-axis="bottom"
+            aria-label="Callout Note Tool (T)"
+          >${ICONS.text}</button>
+        </div>
 
-        <div class="bar-divider"></div>
-
-        <div class="qa-swatch-group" role="group" aria-label="QA Colors">
+        <div class="qa-swatch-group" role="group" aria-label="Annotation colors">
           ${swatchesHtml}
         </div>
 
-        <div class="bar-divider"></div>
+        <div class="strip-divider"></div>
 
-        <div class="ann-history-group">
+        <div class="palette-group" role="group" aria-label="Annotation history">
           <button
             type="button"
             id="btn-ann-undo"
-            class="btn btn-ghost btn-icon"
+            class="icon-btn"
             disabled
-            data-tooltip="Undo Annotation (⌘Z)"
-            title="Undo Annotation (⌘Z)"
-            aria-label="Undo Annotation"
-          >↩️</button>
+            data-tip="Undo"
+            data-kbd="⌘Z"
+            data-axis="bottom"
+            aria-label="Undo Annotation (Cmd+Z)"
+          >${ICONS.undo}</button>
           <button
             type="button"
             id="btn-ann-redo"
-            class="btn btn-ghost btn-icon"
+            class="icon-btn"
             disabled
-            data-tooltip="Redo Annotation (⇧⌘Z)"
-            title="Redo Annotation (⇧⌘Z)"
-            aria-label="Redo Annotation"
-          >↪️</button>
+            data-tip="Redo"
+            data-kbd="⇧⌘Z"
+            data-axis="bottom"
+            aria-label="Redo Annotation (Shift+Cmd+Z)"
+          >${ICONS.redo}</button>
           <button
             type="button"
             id="btn-ann-clear"
-            class="btn btn-ghost btn-icon"
+            class="icon-btn"
             disabled
-            data-tooltip="Clear All Annotations"
-            title="Clear All Annotations"
+            data-tip="Clear Annotations"
+            data-axis="bottom"
             aria-label="Clear All Annotations"
-          >🧹</button>
+          >${ICONS.clear}</button>
         </div>
       </div>
 
-      <div class="dvr-scrubber-group" role="region" aria-label="10-Second DVR Frame Scrubber">
+      <div class="strip-cluster" role="region" aria-label="2-Minute DVR Frame Scrubber">
         <button
           type="button"
           id="btn-dvr-prev"
-          class="btn btn-outline btn-icon"
-          data-tooltip="Step Back 1 Frame (←)"
-          title="Step Back 1 Frame (←)"
-          aria-label="Step Back 1 Frame"
-        >⏮️</button>
+          class="icon-btn"
+          disabled
+          data-tip="Previous Frame"
+          data-kbd="←"
+          data-axis="bottom"
+          aria-label="Step Back 1 Frame (Left Arrow)"
+        >${ICONS.stepBack}</button>
         <input
           type="range"
           id="dvr-scrubber-slider"
@@ -624,22 +1127,24 @@ export class PlaytestStudioUI {
           max="0"
           step="1"
           value="0"
-          title="Scrub 10-Second Gameplay DVR Buffer (250 frames @ 25fps)"
+          disabled
           aria-label="Scrub recorded gameplay frames"
         />
         <button
           type="button"
           id="btn-dvr-next"
-          class="btn btn-outline btn-icon"
-          data-tooltip="Step Forward 1 Frame (→)"
-          title="Step Forward 1 Frame (→)"
-          aria-label="Step Forward 1 Frame"
-        >⏭️</button>
+          class="icon-btn"
+          disabled
+          data-tip="Next Frame"
+          data-kbd="→"
+          data-axis="bottom"
+          aria-label="Step Forward 1 Frame (Right Arrow)"
+        >${ICONS.stepFwd}</button>
         <span
           id="dvr-frame-badge"
           class="dvr-frame-badge"
-          data-tooltip="Live (0.0s)"
-          title="Live (0.0s)"
+          data-tip="Live (0.0s)"
+          data-axis="bottom"
         >0.0s</span>
       </div>
     `;
@@ -651,40 +1156,39 @@ export class PlaytestStudioUI {
       <!-- 1. Ready State (before first WASM build) -->
       <div id="viewport-ready-state" class="viewport-state-panel">
         <div class="ready-card">
-          <div class="ready-icon-badge">🎮</div>
-          <h2 class="ready-title">Ebitengine Live Playtest &amp; Visual QA</h2>
+          <div class="ready-header">
+            <div class="ready-logo-chip">${renderBrandLogoSvg(22, 'ready')}</div>
+            <h2 class="ready-title">Ebitengine Live Playtest</h2>
+          </div>
           <p class="ready-subtitle">
-            Compile your Go game to WebAssembly (<code>GOOS=js GOARCH=wasm</code>), play inline at 60 FPS,
-            pause with <kbd>F8</kbd> or <kbd>\`</kbd> to scrub the 10-second DVR ring buffer, circle visual bugs, and send directly to Antigravity chat.
+            Compile and run your Go Ebitengine game at 60 FPS. Press <kbd>F8</kbd> or <kbd>\`</kbd> to pause, scrub DVR, and annotate frames.
           </p>
 
-          <div class="ready-form-row">
-            <div class="ready-field">
-              <label for="ready-workspace-input">Go Project or Package Directory</label>
-              <div style="display: flex; align-items: center; gap: 6px;">
-                <input
-                  type="text"
-                  id="ready-workspace-input"
-                  class="input-text"
-                  style="flex: 1;"
-                  placeholder="/path/to/ebitengine-game or /path/to/repo/cmd/game"
-                  value="${this.escapeAttr(ws)}"
-                />
-                <button
-                  type="button"
-                  id="btn-ready-open-project"
-                  class="btn btn-outline btn-sm"
-                  title="Browse Go Project &amp; Package"
-                >
-                  📂 Open Project
-                </button>
-              </div>
+          <div class="ready-field">
+            <label for="ready-workspace-input" class="ready-field-label">Go Project Directory</label>
+            <div class="ready-input-row">
+              <input
+                type="text"
+                id="ready-workspace-input"
+                class="input-text"
+                placeholder="/path/to/ebitengine-game"
+                value="${this.escapeAttr(ws)}"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                id="btn-ready-open-project"
+                class="btn btn-sm btn-outline"
+                aria-label="Browse Go project and package"
+              >
+                ${ICONS.folder}<span>Browse</span>
+              </button>
             </div>
           </div>
 
           <div class="ready-actions">
             <button type="button" id="btn-ready-build" class="btn btn-primary btn-lg">
-              <span>▶ Compile &amp; Launch Ebitengine WASM</span>
+              ${ICONS.play}<span>Run Game</span>
             </button>
           </div>
         </div>
@@ -695,16 +1199,18 @@ export class PlaytestStudioUI {
         <div class="error-card">
           <div class="error-card-header">
             <div class="error-title-wrap">
-              <span class="error-badge-icon">🚨</span>
+              <span class="error-icon-wrap">${ICONS.alert}</span>
               <div>
                 <h3 id="error-state-title" class="error-card-title">Go WASM Compilation Failed</h3>
                 <div id="error-state-meta" class="error-card-meta"></div>
               </div>
             </div>
             <div class="error-card-actions">
-              <button type="button" id="btn-retry-build" class="btn btn-outline btn-sm">🔄 Retry Build</button>
-              <button type="button" id="btn-send-build-error" class="btn btn-danger btn-sm">
-                <span>🚨 Send Build Error to Chat</span>
+              <button type="button" id="btn-retry-build" class="btn btn-sm btn-outline">
+                ${ICONS.rebuild}<span>Retry Build</span>
+              </button>
+              <button type="button" id="btn-send-build-error" class="btn btn-sm btn-danger">
+                ${ICONS.sendUp}<span>Send Error</span>
               </button>
             </div>
           </div>
@@ -725,17 +1231,17 @@ export class PlaytestStudioUI {
 
         <!-- Focus & Controls Status Pill -->
         <button type="button" id="focus-status-pill" class="focus-status-pill unfocused">
-          <span>🎮 Click Game Viewport to Capture Keyboard &amp; Audio</span>
+          ${ICONS.gamepad}<span>Click to Focus Game</span>
         </button>
 
         <!-- Collapsible On-Screen Virtual Gamepad Overlay -->
         <div id="virtual-keypad-overlay" class="virtual-keypad-overlay hidden" aria-label="On-Screen Virtual Gamepad">
           <div class="keypad-dpad">
-            <button type="button" class="keypad-btn dpad-up" data-code="ArrowUp" data-key="ArrowUp">▲</button>
+            <button type="button" class="keypad-btn dpad-up" data-code="ArrowUp" data-key="ArrowUp" aria-label="Up">${ICONS.chevronUp}</button>
             <div class="dpad-mid-row">
-              <button type="button" class="keypad-btn dpad-left" data-code="ArrowLeft" data-key="ArrowLeft">◀</button>
-              <button type="button" class="keypad-btn dpad-down" data-code="ArrowDown" data-key="ArrowDown">▼</button>
-              <button type="button" class="keypad-btn dpad-right" data-code="ArrowRight" data-key="ArrowRight">▶</button>
+              <button type="button" class="keypad-btn dpad-left" data-code="ArrowLeft" data-key="ArrowLeft" aria-label="Left">${ICONS.chevronLeft}</button>
+              <button type="button" class="keypad-btn dpad-down" data-code="ArrowDown" data-key="ArrowDown" aria-label="Down">${ICONS.chevronDown}</button>
+              <button type="button" class="keypad-btn dpad-right" data-code="ArrowRight" data-key="ArrowRight" aria-label="Right">${ICONS.chevronRight}</button>
             </div>
           </div>
           <div class="keypad-actions">
@@ -750,8 +1256,8 @@ export class PlaytestStudioUI {
           <div class="logs-drawer-header">
             <span>WASM Console &amp; Runtime Logs (Last 200 lines)</span>
             <div class="logs-drawer-actions">
-              <button type="button" id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
-              <button type="button" id="btn-close-logs" class="btn btn-ghost btn-sm">✕</button>
+              <button type="button" id="btn-clear-logs" class="btn btn-sm btn-ghost">Clear</button>
+              <button type="button" id="btn-close-logs" class="icon-btn" aria-label="Close logs drawer">${ICONS.close}</button>
             </div>
           </div>
           <pre id="logs-drawer-content" class="logs-drawer-pre">No WASM console output recorded yet.</pre>
@@ -769,101 +1275,176 @@ export class PlaytestStudioUI {
     this.logsDrawerEl = this.viewportEl.querySelector('#logs-drawer') as HTMLElement;
   }
 
-  private renderBugReportBar(): void {
+  private renderAgentDock(): void {
     this.bugBarEl.innerHTML = `
-      <input
-        type="text"
-        id="bug-note-input"
-        class="input-text bug-note-input"
-        placeholder="Describe the visual bug or instruction for Antigravity..."
-        aria-label="Bug description or instruction for Antigravity"
-      />
-      <input type="checkbox" id="include-logs-checkbox" checked class="hidden" aria-hidden="true" />
-      <button
-        type="button"
-        id="btn-toggle-attach-logs"
-        class="btn btn-ghost btn-icon btn-toggle active"
-        data-tooltip-pos="top"
-        data-tooltip="Attach WASM Console Logs (ON)"
-        title="Attach Captured WASM Console / Stderr Logs (ON: Click to toggle)"
-        aria-label="Toggle attaching WASM console logs"
-        aria-pressed="true"
-      >
-        <span>📋</span>
-      </button>
-      <button
-        type="button"
-        id="btn-send-bug-chat"
-        class="btn btn-send-chat btn-sm"
-        data-tooltip-pos="top"
-        data-tooltip="Send Annotated Frame (.png) to Chat (Enter)"
-        title="Send Annotated Frame Screenshot (.png) to Chat (Enter)"
-      >
-        <span>📸 Frame</span>
-      </button>
-      <button
-        type="button"
-        id="btn-send-gif-chat"
-        class="btn btn-send-gif btn-sm"
-        data-tooltip-pos="top"
-        data-tooltip="Send 10-Second DVR Replay (.gif @ 25fps) to Chat"
-        title="Send 10-Second DVR Replay as Animated GIF (.gif @ 25fps) to Chat"
-      >
-        <span>🎞️ 10s GIF</span>
-      </button>
+      <!-- (a) Conditional 24px Attached-State Banner -->
+      <div id="dock-attached-banner" class="attached-banner hidden">
+        <span class="attached-banner-info">
+          ${ICONS.attach}
+          <span id="dock-attached-label">Attached to next chat message</span>
+        </span>
+        <button type="button" id="btn-clear-attached" class="attached-clear-btn">Clear</button>
+      </div>
+
+      <!-- (b) M3 Input Chip Context Tray + Save Local Copy -->
+      <div class="dock-tray">
+        <div class="dock-chips" role="group" aria-label="Context attachments">
+          <button
+            type="button"
+            id="chip-build-error"
+            class="m3-chip chip-danger hidden"
+            aria-pressed="false"
+          >
+            ${ICONS.alert}<span>Build Error</span>
+          </button>
+
+          <button
+            type="button"
+            id="chip-frame"
+            class="m3-chip"
+            aria-pressed="true"
+            data-tip="Include annotated PNG frame"
+            data-axis="top"
+          >
+            ${ICONS.frameCap}<span>Frame</span>
+          </button>
+
+          <div id="chip-clip-group" class="chip-clip-group">
+            <button
+              type="button"
+              id="chip-clip"
+              class="m3-chip"
+              aria-pressed="false"
+              data-tip="Include 60 FPS H.264 DVR clip"
+              data-axis="top"
+            >
+              ${ICONS.dvrClip}<span>Clip</span>
+            </button>
+            <select
+              id="dvr-duration-select"
+              class="chip-duration-select"
+              aria-label="DVR clip export length"
+            >
+              <option value="10">10s</option>
+              <option value="30" selected>30s</option>
+              <option value="60">60s</option>
+              <option value="120">120s</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            id="chip-logs"
+            class="m3-chip"
+            aria-pressed="true"
+            data-tip="Include last 50 WASM console log lines"
+            data-axis="top"
+          >
+            ${ICONS.terminal}<span id="chip-logs-label">Logs (0)</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          id="btn-dock-download"
+          class="icon-btn hidden"
+          data-tip="Save Annotated Frame (.png)"
+          data-axis="top"
+          aria-label="Save local copy"
+        >
+          ${ICONS.download}
+        </button>
+      </div>
+
+      <!-- (c) Auto-Growing IME-Safe Composer + Strictly 2 Actions (Attach & Send) -->
+      <div class="dock-composer-row">
+        <textarea
+          id="bug-note-input"
+          class="dock-composer"
+          rows="1"
+          placeholder="Run a game to capture frames, clips, or logs..."
+          aria-label="Message or bug note for agent"
+        ></textarea>
+
+        <div class="dock-actions">
+          <button
+            type="button"
+            id="btn-dock-attach"
+            class="btn btn-sm btn-tonal"
+            data-tip="Attach to next chat message"
+            data-kbd="⇧⌘↵"
+            data-axis="top"
+            aria-label="Attach to next chat message (Shift+Cmd+Enter)"
+          >
+            ${ICONS.attach}<span class="dock-btn-label">Attach</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-dock-send"
+            class="btn btn-sm btn-primary"
+            data-tip="Send to chat now"
+            data-kbd="⌘↵"
+            data-axis="top"
+            aria-label="Send to chat now (Cmd+Enter)"
+          >
+            ${ICONS.sendUp}<span class="dock-btn-label">Send</span>
+          </button>
+        </div>
+      </div>
     `;
   }
 
+  private autoResizeComposer(el: HTMLTextAreaElement): void {
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(76, Math.max(30, el.scrollHeight))}px`;
+  }
+
   private bindEvents(): void {
-    // Synchronize unified project path input between Header and Ready screen
-    const headerWsInput = this.headerEl.querySelector('#workspace-input') as HTMLInputElement;
     const readyWsInput = this.viewportEl.querySelector('#ready-workspace-input') as HTMLInputElement;
 
     const syncWs = (val: string) => {
       setWorkspacePath(val);
-      if (headerWsInput && headerWsInput.value !== val) headerWsInput.value = val;
       if (readyWsInput && readyWsInput.value !== val) readyWsInput.value = val;
       this.updateHeaderInputsUI();
     };
 
-    headerWsInput?.addEventListener('change', () => syncWs(headerWsInput.value));
-    readyWsInput?.addEventListener('input', () => syncWs(readyWsInput.value));
+    readyWsInput?.addEventListener('input', () => {
+      syncWs(readyWsInput.value);
+    });
     readyWsInput?.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         syncWs(readyWsInput.value);
         void this.handleBuildAndRun();
       }
     });
 
-    this.headerEl.querySelector('#btn-open-project')?.addEventListener('click', () => {
-      this.openProjectPicker();
-    });
     this.headerEl.querySelector('#playtest-project-label')?.addEventListener('click', () => {
       this.openProjectPicker();
     });
     this.viewportEl.querySelector('#btn-ready-open-project')?.addEventListener('click', () => {
       this.openProjectPicker();
     });
+    this.headerEl.querySelector('#btn-open-settings')?.addEventListener('click', () => {
+      this.openSettings();
+    });
 
     onWorkspaceChange(() => this.updateHeaderInputsUI());
-    onSessionChange(() => this.updateSessionBadgeUI());
 
     // Build & Run buttons
     this.headerEl.querySelector('#btn-build-run')?.addEventListener('click', () => {
       void this.handleBuildAndRun();
     });
-
     this.viewportEl.querySelector('#btn-ready-build')?.addEventListener('click', () => {
       if (readyWsInput) syncWs(readyWsInput.value);
       void this.handleBuildAndRun();
     });
-
     this.viewportEl.querySelector('#btn-retry-build')?.addEventListener('click', () => {
       void this.handleBuildAndRun();
     });
 
-    // Send Build Error to Chat button
+    // Quick Send Build Error button inside error card
     this.viewportEl.querySelector('#btn-send-build-error')?.addEventListener('click', () => {
       void this.handleSendBuildErrorToChat();
     });
@@ -884,22 +1465,16 @@ export class PlaytestStudioUI {
       this.keypadOverlayEl.classList.toggle('hidden', !this.keypadVisible);
       this.headerEl
         .querySelector('#btn-keypad-toggle')
-        ?.classList.toggle('active', this.keypadVisible);
+        ?.setAttribute('aria-pressed', String(this.keypadVisible));
     });
 
     // Mute toggle
     this.headerEl.querySelector('#btn-mute-toggle')?.addEventListener('click', () => {
       const muted = this.runner.toggleMuted();
-      const label = this.headerEl.querySelector('#mute-btn-label');
-      const btn = this.headerEl.querySelector('#btn-mute-toggle');
-      if (label) {
-        label.textContent = muted ? '🔇' : '🔊';
-      }
-      if (btn) {
-        const tip = muted ? 'Unmute Game Audio (Muted)' : 'Mute Game Audio';
-        btn.setAttribute('data-tooltip', tip);
-        btn.setAttribute('title', tip);
-      }
+      this.applyMutedState(muted);
+      void savePreferences({ muted }).catch((err) => {
+        console.warn('[PlaytestStudioUI] Failed to persist mute state:', err);
+      });
     });
 
     // Logs drawer toggle
@@ -908,21 +1483,19 @@ export class PlaytestStudioUI {
       this.logsDrawerEl.classList.toggle('hidden', !this.logsDrawerVisible);
       this.headerEl
         .querySelector('#btn-logs-toggle')
-        ?.classList.toggle('active', this.logsDrawerVisible);
+        ?.setAttribute('aria-pressed', String(this.logsDrawerVisible));
+    });
+    this.headerEl.querySelector('#btn-fullscreen-toggle')?.addEventListener('click', () => {
+      void this.handleToggleDisplayMode();
     });
     this.viewportEl.querySelector('#btn-close-logs')?.addEventListener('click', () => {
       this.logsDrawerVisible = false;
       this.logsDrawerEl.classList.add('hidden');
-      this.headerEl.querySelector('#btn-logs-toggle')?.classList.remove('active');
+      this.headerEl.querySelector('#btn-logs-toggle')?.setAttribute('aria-pressed', 'false');
     });
     this.viewportEl.querySelector('#btn-clear-logs')?.addEventListener('click', () => {
       this.runner.clearConsoleLogs();
       this.updateLogsUI([]);
-    });
-
-    // Session switcher modal
-    this.headerEl.querySelector('#btn-session-badge')?.addEventListener('click', () => {
-      void this.openSessionSwitcherModal();
     });
 
     // Focus pill click focuses game
@@ -976,8 +1549,7 @@ export class PlaytestStudioUI {
         const hex = (sw as HTMLElement).dataset.color;
         if (hex) {
           this.annotator.setColor(hex);
-          swatches.forEach((s) => s.classList.remove('active'));
-          sw.classList.add('active');
+          swatches.forEach((s) => s.setAttribute('aria-pressed', String(s === sw)));
         }
       });
     });
@@ -1003,68 +1575,107 @@ export class PlaytestStudioUI {
     });
 
     this.annotationBarEl.querySelector('#btn-dvr-prev')?.addEventListener('click', () => {
-      if (this.dvrBuffer.length > 0) {
+      if (this.getDvrTotalFrames() > 0) {
         const nextIdx = Math.max(0, this.activeDvrIndex - 1);
         void this.scrubToDvrFrame(nextIdx);
       }
     });
 
     this.annotationBarEl.querySelector('#btn-dvr-next')?.addEventListener('click', () => {
-      if (this.dvrBuffer.length > 0) {
-        const nextIdx = Math.min(this.dvrBuffer.length - 1, this.activeDvrIndex + 1);
+      const total = this.getDvrTotalFrames();
+      if (total > 0) {
+        const nextIdx = Math.min(total - 1, this.activeDvrIndex + 1);
         void this.scrubToDvrFrame(nextIdx);
       }
     });
 
-    // Toggle Attach Logs icon button
-    const attachLogsBtn = this.bugBarEl.querySelector(
-      '#btn-toggle-attach-logs'
-    ) as HTMLButtonElement | null;
-    const attachLogsCheckbox = this.bugBarEl.querySelector(
-      '#include-logs-checkbox'
-    ) as HTMLInputElement | null;
-    attachLogsBtn?.addEventListener('click', () => {
-      const nextChecked = attachLogsCheckbox ? !attachLogsCheckbox.checked : false;
-      if (attachLogsCheckbox) {
-        attachLogsCheckbox.checked = nextChecked;
-      }
-      attachLogsBtn.classList.toggle('active', nextChecked);
-      attachLogsBtn.setAttribute('aria-pressed', String(nextChecked));
-      const tip = nextChecked
-        ? 'Attach WASM Console Logs (ON)'
-        : 'Attach WASM Console Logs (OFF)';
-      attachLogsBtn.setAttribute('data-tooltip', tip);
-      attachLogsBtn.setAttribute('title', tip);
+    // Zone 4: Attached banner Clear button
+    this.bugBarEl.querySelector('#btn-clear-attached')?.addEventListener('click', () => {
+      void this.handleClearAttachedContext();
     });
 
-    // Send Bug / 5s GIF to Chat buttons + Enter key in bug note input
-    const bugInput = this.bugBarEl.querySelector('#bug-note-input') as HTMLInputElement;
-    bugInput.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
+    // Zone 4: Context chips
+    this.bugBarEl.querySelector('#chip-frame')?.addEventListener('click', () => {
+      this.captureMode = 'frame';
+      this.syncDockUI();
+    });
+    this.bugBarEl.querySelector('#chip-clip')?.addEventListener('click', () => {
+      this.captureMode = 'clip';
+      this.syncDockUI();
+    });
+    this.bugBarEl.querySelector('#chip-logs')?.addEventListener('click', () => {
+      this.includeLogs = !this.includeLogs;
+      this.syncDockUI();
+    });
+
+    const dvrDurationSelect = this.bugBarEl.querySelector(
+      '#dvr-duration-select'
+    ) as HTMLSelectElement | null;
+    dvrDurationSelect?.addEventListener('change', () => {
+      const parsed = Number.parseInt(dvrDurationSelect.value, 10);
+      if (Number.isFinite(parsed)) {
+        this.captureMode = 'clip';
+        this.setDvrDurationSec(parsed, true);
+      }
+    });
+
+    // Zone 4: Save Local Copy button
+    this.bugBarEl.querySelector('#btn-dock-download')?.addEventListener('click', () => {
+      if (this.captureMode === 'clip') {
+        void this.handleDownloadVideo();
+      } else {
+        void this.handleDownloadFrame();
+      }
+    });
+
+    // Zone 4: Auto-growing IME-safe composer + Attach / Send buttons
+    const composer = this.bugBarEl.querySelector('#bug-note-input') as HTMLTextAreaElement;
+    composer.addEventListener('input', () => this.autoResizeComposer(composer));
+    composer.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Enter') return;
+
+      const hasMod = e.metaKey || e.ctrlKey;
+      if (hasMod && e.shiftKey) {
         e.preventDefault();
-        void this.handleSendBugToChat();
+        if (this.hostCaps.canUpdateModelContext && this.hasActionableContext()) {
+          void this.handleDockAttach();
+        }
+        return;
+      }
+
+      if (hasMod || !e.shiftKey) {
+        e.preventDefault();
+        if (this.hostCaps.canMessage && this.hasActionableContext()) {
+          void this.handleDockSend();
+        }
       }
     });
 
-    this.bugBarEl.querySelector('#btn-send-bug-chat')?.addEventListener('click', () => {
-      void this.handleSendBugToChat();
+    this.bugBarEl.querySelector('#btn-dock-attach')?.addEventListener('click', () => {
+      void this.handleDockAttach();
     });
-    this.bugBarEl.querySelector('#btn-send-gif-chat')?.addEventListener('click', () => {
-      void this.handleSendGifToChat();
+    this.bugBarEl.querySelector('#btn-dock-send')?.addEventListener('click', () => {
+      void this.handleDockSend();
     });
 
-    // Parent window capture-phase hotkey listener (`F8` / Backquote + annotation shortcuts when paused)
+    // Global capture-phase hotkeys: Cmd+, (Settings), F8/Backquote (Pause), and paused-mode annotation shortcuts
     window.addEventListener(
       'keydown',
       (e: KeyboardEvent) => {
-        if (this.headerEl.classList.contains('studio-view-hidden')) {
+        if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.openSettings();
           return;
         }
+
         const target = e.target as HTMLElement | null;
         const isInput =
           target &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
             target.isContentEditable);
 
         if (e.code === 'F8' || (!isInput && e.code === 'Backquote')) {
@@ -1107,11 +1718,65 @@ export class PlaytestStudioUI {
           void this.scrubToDvrFrame(Math.max(0, this.activeDvrIndex - 1));
         } else if (e.code === 'ArrowRight') {
           e.preventDefault();
-          void this.scrubToDvrFrame(Math.min(this.dvrBuffer.length - 1, this.activeDvrIndex + 1));
+          const total = this.getDvrTotalFrames();
+          if (total > 0) {
+            void this.scrubToDvrFrame(Math.min(total - 1, this.activeDvrIndex + 1));
+          }
         }
       },
       { capture: true }
     );
+  }
+
+  private async handleClearAttachedContext(): Promise<void> {
+    try {
+      await clearAttachedChatContext();
+      this.attachedSummary = null;
+      this.syncDockUI();
+      StudioNotifier.info('Cleared attached chat context.', 2200);
+    } catch (err: any) {
+      StudioNotifier.error('Failed to clear attached context', err?.message || String(err));
+    }
+  }
+
+  private async handleDockSend(): Promise<void> {
+    if (!this.hasActionableContext() || this.isDockBusy) return;
+    if (this.isBuildErrorMode()) {
+      await this.handleSendBuildErrorToChat();
+      return;
+    }
+    if (this.captureMode === 'clip') {
+      await this.handleSendVideoToChat();
+    } else {
+      await this.handleSendBugToChat();
+    }
+  }
+
+  private async handleDockAttach(): Promise<void> {
+    if (!this.hasActionableContext() || this.isDockBusy) return;
+    if (this.isBuildErrorMode()) {
+      await this.handleAttachBuildErrorToChat();
+      return;
+    }
+    if (this.captureMode === 'clip') {
+      await this.handleAttachVideoToChat();
+    } else {
+      await this.handleAttachBugToChat();
+    }
+  }
+
+  private async handleToggleDisplayMode(): Promise<void> {
+    if (!this.hostCaps.canFullscreen) {
+      return;
+    }
+    const targetMode = this.hostCaps.displayMode === 'fullscreen' ? 'inline' : 'fullscreen';
+    try {
+      const actualMode = await requestPlaytestDisplayMode(targetMode);
+      this.hostCaps = { ...this.hostCaps, displayMode: actualMode };
+      this.updateChatCapabilitiesUI();
+    } catch (err: any) {
+      StudioNotifier.error('Failed to switch display mode', err?.message || String(err));
+    }
   }
 
   public async handleBuildAndRun(): Promise<void> {
@@ -1123,7 +1788,7 @@ export class PlaytestStudioUI {
     if (!workspace) {
       StudioNotifier.error(
         'Missing Go Workspace Path',
-        'Click "Open Project" in the header bar to select your Ebitengine Go project before building.'
+        'Click the project selector in the header bar to choose your Ebitengine Go project.'
       );
       this.openProjectPicker();
       return;
@@ -1132,12 +1797,20 @@ export class PlaytestStudioUI {
     this.isBuilding = true;
     this.lastBuildFailure = null;
     this.setBuildButtonsLoading(true);
+    this.syncDockUI();
 
     try {
-      StudioNotifier.info(`Compiling Go WASM in "${workspace}" (${this.activePkg || '.'})...`, 2500);
+      StudioNotifier.info(`Compiling Go WASM (${this.activePkg || '.'})...`, 2500);
+      const headerBtn = this.headerEl.querySelector('#btn-build-run') as HTMLButtonElement | null;
       const result = await buildWasm({
         workspace,
-        pkg: this.activePkg
+        pkg: this.activePkg,
+        onProgress: ({ progress, total }) => {
+          if (headerBtn && typeof total === 'number' && total > 0 && progress > 0 && progress < total) {
+            const pct = Math.min(99, Math.round((progress / total) * 100));
+            headerBtn.setAttribute('data-tip', `Building WASM (${pct}%)`);
+          }
+        },
       });
 
       if (!result.ok) {
@@ -1151,18 +1824,21 @@ export class PlaytestStudioUI {
       }
 
       this.activePkg = result.pkg || '.';
+      if (!this.discoveredPackages.includes(this.activePkg)) {
+        this.discoveredPackages = [this.activePkg, ...this.discoveredPackages];
+      }
       this.updateHeaderInputsUI();
       this.showActiveGameStage();
-      await this.runner.launchBuild(result.buildId);
+      await this.runner.launchBuild(result.buildId, result.runnerUrl);
 
       const pauseBtn = this.headerEl.querySelector('#btn-pause-toggle') as HTMLButtonElement | null;
       if (pauseBtn) {
         pauseBtn.disabled = false;
       }
 
-      const kbSize = (result.wasmBytes / (1024 * 1024)).toFixed(2);
+      const mbSize = (result.wasmBytes / (1024 * 1024)).toFixed(2);
       StudioNotifier.success(
-        `Built & launched ${result.pkg} (${kbSize} MB WASM in ${result.durationMs}ms)`
+        `Built & launched ${result.pkg} (${mbSize} MB WASM in ${result.durationMs}ms)`
       );
       this.runner.focus();
     } catch (err: any) {
@@ -1170,44 +1846,36 @@ export class PlaytestStudioUI {
     } finally {
       this.isBuilding = false;
       this.setBuildButtonsLoading(false);
+      this.syncDockUI();
     }
   }
 
   private handlePauseStateChanged(paused: boolean): void {
     const pauseBtn = this.headerEl.querySelector('#btn-pause-toggle') as HTMLButtonElement | null;
-    const pauseLabel = this.headerEl.querySelector('#pause-btn-label');
 
     if (paused) {
       if (pauseBtn) {
-        pauseBtn.classList.add('btn-warning-active');
-        pauseBtn.setAttribute('data-tooltip', 'Resume Gameplay (` or F8)');
-        pauseBtn.setAttribute('title', 'Resume Gameplay (` or F8)');
+        pauseBtn.innerHTML = ICONS.play;
+        pauseBtn.setAttribute('aria-pressed', 'true');
+        pauseBtn.setAttribute('data-tip', 'Resume Gameplay');
+        pauseBtn.setAttribute('aria-label', 'Resume Gameplay (F8)');
       }
-      if (pauseLabel) pauseLabel.textContent = '▶️ Resume';
 
       this.annotationBarEl.classList.remove('hidden');
       this.annotationStageEl.classList.remove('hidden');
 
-      const liveCanvas = this.runner.getGameCanvas();
-      if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
-        this.annotator.loadBaseFromCanvas(liveCanvas);
-      } else {
-        const latest = this.dvrBuffer.getLatestFrame();
-        if (latest) {
-          void this.annotator.loadBaseFrameDataUrl(latest.dataUrl, latest.width, latest.height);
-        }
-      }
+      void this.ensurePausedFrameLoaded(true);
 
-      this.activeDvrIndex = Math.max(0, this.dvrBuffer.length - 1);
+      this.activeDvrIndex = Math.max(0, this.getDvrTotalFrames() - 1);
       this.updateDvrScrubberUI();
       this.updateFocusPillUI(false);
     } else {
       if (pauseBtn) {
-        pauseBtn.classList.remove('btn-warning-active');
-        pauseBtn.setAttribute('data-tooltip', 'Freeze Frame & Annotate Bug (` or F8)');
-        pauseBtn.setAttribute('title', 'Freeze Frame & Annotate Bug (` or F8)');
+        pauseBtn.innerHTML = ICONS.pause;
+        pauseBtn.setAttribute('aria-pressed', 'false');
+        pauseBtn.setAttribute('data-tip', 'Pause & Open DVR');
+        pauseBtn.setAttribute('aria-label', 'Pause and Open DVR (F8)');
       }
-      if (pauseLabel) pauseLabel.textContent = '⏸️ Pause';
 
       this.annotationBarEl.classList.add('hidden');
       this.annotationStageEl.classList.add('hidden');
@@ -1215,18 +1883,56 @@ export class PlaytestStudioUI {
     }
   }
 
+  private getDvrTotalFrames(): number {
+    const track = this.runner.getDvrVideoTrack();
+    return track ? track.chunks.length : 0;
+  }
+
+  private getDvrRelativeSec(index: number): number | null {
+    const track = this.runner.getDvrVideoTrack();
+    if (!track || track.chunks.length === 0) {
+      return null;
+    }
+    const clamped = Math.max(0, Math.min(track.chunks.length - 1, Math.floor(index)));
+    const lastTsUs = track.chunks[track.chunks.length - 1].timestampUs;
+    const curTsUs = track.chunks[clamped].timestampUs;
+    const raw = (curTsUs - lastTsUs) / 1_000_000;
+    return Math.abs(raw) < 0.005 ? 0 : Number(raw.toFixed(2));
+  }
+
+  public setDvrDurationSec(sec: number, persist = true): void {
+    const clamped = Number.isFinite(sec) ? Math.max(5, Math.min(120, Math.round(sec))) : 30;
+    this.dvrDurationSec = clamped;
+
+    this.syncDockUI();
+    this.updateDvrScrubberUI();
+    this.updateFocusPillUI(this.runner.isFocused());
+
+    if (persist) {
+      void savePreferences({ dvrDurationSec: clamped }).catch((err) => {
+        console.warn('[PlaytestStudioUI] Failed to persist DVR duration:', err);
+      });
+    }
+  }
+
   public async scrubToDvrFrame(index: number): Promise<void> {
-    const frame = this.dvrBuffer.getFrameAt(index);
-    if (!frame) {
+    const videoTrack = this.runner.getDvrVideoTrack();
+    if (!videoTrack || videoTrack.chunks.length === 0) {
       return;
     }
-    this.activeDvrIndex = frame.index;
+    const clampedIdx = Math.max(0, Math.min(videoTrack.chunks.length - 1, Math.floor(index)));
+    this.activeDvrIndex = clampedIdx;
     this.updateDvrScrubberUI();
-    if (frame.canvas) {
-      this.annotator.loadBaseFromCanvas(frame.canvas);
-    } else {
-      await this.annotator.loadBaseFrameDataUrl(frame.dataUrl, frame.width, frame.height);
+    if (clampedIdx === videoTrack.chunks.length - 1) {
+      const liveCanvas = this.runner.getFrozenCanvas();
+      if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
+        this.annotator.loadBaseFromCanvas(liveCanvas);
+        return;
+      }
     }
+    await this.h264Scrubber.decodeFrame(videoTrack, clampedIdx, (vf) => {
+      this.annotator.loadBaseFromVideoFrame(vf, videoTrack.width, videoTrack.height);
+    });
   }
 
   private updateDvrScrubberUI(): void {
@@ -1241,7 +1947,7 @@ export class PlaytestStudioUI {
       '#btn-dvr-next'
     ) as HTMLButtonElement | null;
 
-    const total = this.dvrBuffer.length;
+    const total = this.getDvrTotalFrames();
     if (total === 0) {
       if (slider) {
         slider.min = '0';
@@ -1251,8 +1957,7 @@ export class PlaytestStudioUI {
       }
       if (badge) {
         badge.textContent = '0.0s';
-        badge.setAttribute('data-tooltip', 'Live (0.0s)');
-        badge.setAttribute('title', 'Live (0.0s)');
+        badge.setAttribute('data-tip', 'Live (0.0s)');
       }
       if (prevBtn) prevBtn.disabled = true;
       if (nextBtn) nextBtn.disabled = true;
@@ -1260,7 +1965,7 @@ export class PlaytestStudioUI {
     }
 
     const clampedIdx = Math.max(0, Math.min(total - 1, this.activeDvrIndex));
-    const frame = this.dvrBuffer.getFrameAt(clampedIdx);
+    const relSec = this.getDvrRelativeSec(clampedIdx);
 
     if (slider) {
       slider.disabled = false;
@@ -1271,16 +1976,14 @@ export class PlaytestStudioUI {
     if (prevBtn) prevBtn.disabled = clampedIdx <= 0;
     if (nextBtn) nextBtn.disabled = clampedIdx >= total - 1;
 
-    if (badge && frame) {
-      const shortLabel =
-        frame.relativeSec === 0 ? '0.0s' : `${frame.relativeSec.toFixed(1)}s`;
+    if (badge && relSec !== null) {
+      const shortLabel = relSec === 0 ? '0.0s' : `${relSec.toFixed(1)}s`;
       const fullTooltip =
-        frame.relativeSec === 0
+        relSec === 0
           ? `Live (0.0s) · Frame ${clampedIdx + 1}/${total}`
-          : `${frame.relativeSec.toFixed(2)}s · Frame ${clampedIdx + 1}/${total}`;
+          : `${relSec.toFixed(2)}s · Frame ${clampedIdx + 1}/${total}`;
       badge.textContent = shortLabel;
-      badge.setAttribute('data-tooltip', fullTooltip);
-      badge.setAttribute('title', fullTooltip);
+      badge.setAttribute('data-tip', fullTooltip);
     }
   }
 
@@ -1289,7 +1992,7 @@ export class PlaytestStudioUI {
     const toolBtns = this.annotationBarEl.querySelectorAll('.ann-tool-btn');
     toolBtns.forEach((btn) => {
       const t = (btn as HTMLElement).dataset.tool;
-      btn.classList.toggle('active', t === tool);
+      btn.setAttribute('aria-pressed', String(t === tool));
     });
   }
 
@@ -1314,17 +2017,17 @@ export class PlaytestStudioUI {
 
     if (this.runner.isPaused()) {
       this.focusPillEl.className = 'focus-status-pill paused';
-      this.focusPillEl.innerHTML = '<span>⏸ Paused: Draw on Frame or Scrub 10s DVR</span>';
+      this.focusPillEl.innerHTML = `${ICONS.pause}<span>Paused · Annotate or Scrub DVR</span>`;
       return;
     }
 
     if (focused) {
       this.focusPillEl.className = 'focus-status-pill focused';
-      this.focusPillEl.innerHTML = '<span>● Controls Active (` or F8 to Pause)</span>';
+      this.focusPillEl.innerHTML =
+        '<span class="focus-dot" aria-hidden="true"></span><span>Active (F8 / ` to Pause)</span>';
     } else {
       this.focusPillEl.className = 'focus-status-pill unfocused';
-      this.focusPillEl.innerHTML =
-        '<span>🎮 Click Game Viewport to Capture Keyboard &amp; Audio</span>';
+      this.focusPillEl.innerHTML = `${ICONS.gamepad}<span>Click to Focus Game</span>`;
     }
   }
 
@@ -1332,6 +2035,10 @@ export class PlaytestStudioUI {
     const badge = this.headerEl.querySelector('#logs-count-badge');
     if (badge) {
       badge.textContent = String(logs.length);
+    }
+    const chipLogsLabel = this.bugBarEl.querySelector('#chip-logs-label');
+    if (chipLogsLabel) {
+      chipLogsLabel.textContent = `Logs (${logs.length})`;
     }
     const pre = this.viewportEl.querySelector('#logs-drawer-content');
     if (pre) {
@@ -1351,21 +2058,24 @@ export class PlaytestStudioUI {
     this.readyStateEl.classList.remove('hidden');
 
     const pauseBtn = this.headerEl.querySelector('#btn-pause-toggle') as HTMLButtonElement | null;
-    const pauseLabel = this.headerEl.querySelector('#pause-btn-label');
     if (pauseBtn) {
       pauseBtn.disabled = true;
-      pauseBtn.classList.remove('btn-warning-active');
+      pauseBtn.innerHTML = ICONS.pause;
+      pauseBtn.setAttribute('aria-pressed', 'false');
+      pauseBtn.setAttribute('data-tip', 'Pause & Open DVR');
+      pauseBtn.setAttribute('aria-label', 'Pause and Open DVR (F8)');
     }
-    if (pauseLabel) {
-      pauseLabel.textContent = '⏸️ Pause';
-    }
+
+    this.setBuildButtonsLoading(false);
     this.updateHeaderInputsUI();
+    this.syncDockUI();
   }
 
   private showActiveGameStage(): void {
     this.readyStateEl.classList.add('hidden');
     this.errorStateEl.classList.add('hidden');
     this.gameStageEl.classList.remove('hidden');
+    this.syncDockUI();
   }
 
   private showBuildErrorView(failure: BuildWasmFailure): void {
@@ -1375,17 +2085,25 @@ export class PlaytestStudioUI {
     this.gameStageEl.classList.add('hidden');
     this.errorStateEl.classList.remove('hidden');
 
+    const pauseBtn = this.headerEl.querySelector('#btn-pause-toggle') as HTMLButtonElement | null;
+    if (pauseBtn) {
+      pauseBtn.disabled = true;
+      pauseBtn.setAttribute('aria-pressed', 'false');
+    }
+
     const titleEl = this.viewportEl.querySelector('#error-state-title');
     const metaEl = this.viewportEl.querySelector('#error-state-meta');
     const preEl = this.viewportEl.querySelector('#error-state-traceback');
 
     if (titleEl) titleEl.textContent = failure.error || 'Go WASM Compilation Failed';
     if (metaEl) {
-      metaEl.textContent = `Workspace: ${failure.workspace} | Package: ${failure.pkg} | Exit Code: ${failure.exitCode}`;
+      metaEl.textContent = `${failure.workspace} · pkg ${failure.pkg} · exit ${failure.exitCode}`;
     }
     if (preEl) {
       preEl.textContent = failure.compilerOutput;
     }
+
+    this.syncDockUI();
   }
 
   private showRuntimePanicView(panicMessage: string): void {
@@ -1397,9 +2115,21 @@ export class PlaytestStudioUI {
       compilerOutput: [panicMessage, '', ...this.runner.getConsoleLogs().slice(-30)].join('\n'),
       workspace: ws,
       pkg: this.activePkg,
-      exitCode: 2
+      exitCode: 2,
     };
     this.showBuildErrorView(this.lastBuildFailure);
+  }
+
+  private getComposerElement(): HTMLTextAreaElement | null {
+    return this.bugBarEl.querySelector('#bug-note-input') as HTMLTextAreaElement | null;
+  }
+
+  private clearComposer(): void {
+    const composer = this.getComposerElement();
+    if (composer) {
+      composer.value = '';
+      this.autoResizeComposer(composer);
+    }
   }
 
   private async handleSendBuildErrorToChat(): Promise<void> {
@@ -1407,314 +2137,403 @@ export class PlaytestStudioUI {
       return;
     }
 
-    const btn = this.viewportEl.querySelector(
-      '#btn-send-build-error'
-    ) as HTMLButtonElement | null;
+    this.setDockBusy(true);
+    const btn = this.viewportEl.querySelector('#btn-send-build-error') as HTMLButtonElement | null;
     if (btn) btn.disabled = true;
 
     try {
-      const noteInput = this.bugBarEl.querySelector('#bug-note-input') as HTMLInputElement | null;
-      const note = noteInput?.value.trim() || '';
-
+      const note = this.getComposerElement()?.value.trim() || '';
       await sendBuildErrorToChat({
         buildError: this.lastBuildFailure.compilerOutput,
         note,
         workspace: this.lastBuildFailure.workspace,
-        pkg: this.lastBuildFailure.pkg
+        pkg: this.lastBuildFailure.pkg,
       });
 
-      StudioNotifier.success('Sent Go WASM compiler traceback directly to Antigravity chat!');
+      this.clearComposer();
+      StudioNotifier.success('Sent Go WASM error traceback to chat.');
     } catch (err: any) {
       StudioNotifier.error('Failed to send build error to chat', err?.message || String(err));
     } finally {
-      if (btn) btn.disabled = false;
+      this.setDockBusy(false);
+      this.updateChatCapabilitiesUI();
     }
   }
 
-  private async ensurePausedFrameLoaded(): Promise<void> {
-    if (this.runner.isRunning() && !this.runner.isPaused()) {
-      this.runner.setPaused(true);
-    } else if (this.dvrBuffer.length === 0) {
-      this.runner.syncDvrFromChild();
-      this.activeDvrIndex = Math.max(0, this.dvrBuffer.length - 1);
-      this.updateDvrScrubberUI();
+  private async handleAttachBuildErrorToChat(): Promise<void> {
+    if (!this.lastBuildFailure) {
+      return;
     }
 
-    if (!this.annotator.hasFrozenFrame()) {
-      const liveCanvas = this.runner.getGameCanvas();
-      if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
-        this.annotator.loadBaseFromCanvas(liveCanvas);
-      } else {
-        const latest = this.dvrBuffer.getLatestFrame();
-        if (latest) {
-          if (latest.canvas) {
-            this.annotator.loadBaseFromCanvas(latest.canvas);
-          } else {
-            await this.annotator.loadBaseFrameDataUrl(latest.dataUrl, latest.width, latest.height);
+    this.setDockBusy(true);
+    try {
+      const note = this.getComposerElement()?.value.trim() || '';
+      await attachBuildErrorToChat({
+        buildError: this.lastBuildFailure.compilerOutput,
+        note,
+        workspace: this.lastBuildFailure.workspace,
+        pkg: this.lastBuildFailure.pkg,
+      });
+
+      this.attachedSummary = `Build Error (${this.lastBuildFailure.pkg})`;
+      this.clearComposer();
+      StudioNotifier.success('Attached build error to your next chat message.');
+    } catch (err: any) {
+      StudioNotifier.error('Failed to attach build error', err?.message || String(err));
+    } finally {
+      this.setDockBusy(false);
+    }
+  }
+
+  private async ensurePausedFrameLoaded(forceSync = false): Promise<void> {
+    if (
+      !forceSync &&
+      this.runner.isPaused() &&
+      this.getDvrTotalFrames() > 0 &&
+      this.annotator.hasFrozenFrame()
+    ) {
+      return;
+    }
+    if (this.pauseSyncPromise) {
+      await this.pauseSyncPromise;
+      return;
+    }
+
+    const run = async () => {
+      if (this.runner.isRunning() && !this.runner.isPaused()) {
+        this.runner.setPaused(true);
+      }
+      await this.runner.syncDvrFromChild();
+      this.activeDvrIndex = Math.max(0, this.getDvrTotalFrames() - 1);
+      this.updateDvrScrubberUI();
+
+      if (
+        !this.annotator.hasFrozenFrame() ||
+        (forceSync && this.annotator.getShapes().length === 0)
+      ) {
+        const liveCanvas = this.runner.getFrozenCanvas();
+        if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
+          this.annotator.loadBaseFromCanvas(liveCanvas);
+        } else {
+          const videoTrack = this.runner.getDvrVideoTrack();
+          if (videoTrack && videoTrack.chunks.length > 0) {
+            await this.h264Scrubber.decodeFrame(videoTrack, this.activeDvrIndex, (vf) => {
+              this.annotator.loadBaseFromVideoFrame(vf, videoTrack.width, videoTrack.height);
+            });
           }
         }
       }
-    }
-  }
+    };
 
-  private decodeDataUrlToImage(dataUrl: string): Promise<HTMLImageElement> {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Failed to decode frame dataUrl into HTMLImageElement.'));
-      img.src = dataUrl;
+    this.pauseSyncPromise = run().finally(() => {
+      this.pauseSyncPromise = null;
     });
+    await this.pauseSyncPromise;
   }
 
-  private async buildDvrAnimatedGifDataUrl(): Promise<{
-    dataUrl: string;
+  private setDockBusy(busy: boolean, busyTarget?: 'attach' | 'send' | 'download', pct?: number): void {
+    this.isDockBusy = busy;
+    const attachBtn = this.bugBarEl.querySelector('#btn-dock-attach') as HTMLButtonElement | null;
+    const sendBtn = this.bugBarEl.querySelector('#btn-dock-send') as HTMLButtonElement | null;
+    const downloadBtn = this.bugBarEl.querySelector('#btn-dock-download') as HTMLButtonElement | null;
+
+    if (!busy) {
+      if (attachBtn) {
+        attachBtn.innerHTML = `${ICONS.attach}<span class="dock-btn-label">Attach</span>`;
+      }
+      if (sendBtn) {
+        sendBtn.innerHTML = `${ICONS.sendUp}<span class="dock-btn-label">Send</span>`;
+      }
+      if (downloadBtn) {
+        downloadBtn.innerHTML = ICONS.download;
+      }
+    } else if (busyTarget) {
+      const label = typeof pct === 'number' ? `${pct}%` : '...';
+      if (busyTarget === 'attach' && attachBtn) {
+        attachBtn.innerHTML = `${ICONS.spinner}<span class="dock-btn-label">${label}</span>`;
+      } else if (busyTarget === 'send' && sendBtn) {
+        sendBtn.innerHTML = `${ICONS.spinner}<span class="dock-btn-label">${label}</span>`;
+      } else if (busyTarget === 'download' && downloadBtn) {
+        downloadBtn.innerHTML = ICONS.spinner;
+      }
+    }
+
+    this.syncDockUI();
+  }
+
+  private async buildDvrMp4(
+    onProgress?: (encoded: number, total: number) => void
+  ): Promise<{
+    bytes: Uint8Array;
     width: number;
     height: number;
     frameCount: number;
     durationSec: number;
+    fps: number;
+    hasAudio: boolean;
   }> {
     await this.ensurePausedFrameLoaded();
 
-    const allFrames = this.dvrBuffer.getFrames();
-    const endIdx =
-      allFrames.length > 0
-        ? Math.max(0, Math.min(allFrames.length - 1, this.activeDvrIndex))
-        : 0;
-    const selectedFrames = allFrames.length > 0 ? allFrames.slice(0, endIdx + 1) : [];
-
+    const shapes = this.annotator.getShapes();
     const baseDims = this.annotator.getDimensions();
-    const srcWidth = selectedFrames[0]?.width || baseDims.width || 640;
-    const srcHeight = selectedFrames[0]?.height || baseDims.height || 360;
 
-    // Probe the active rendered game viewport bounds so letterbox bars are cropped out of the GIF.
-    // GIF exports never include annotations and are always locked strictly to game screen resolution.
-    let crop = { x: 0, y: 0, width: srcWidth, height: srcHeight };
-    const probeFrame = selectedFrames[selectedFrames.length - 1] || selectedFrames[0];
-    if (probeFrame) {
-      const probeCanvas = document.createElement('canvas');
-      probeCanvas.width = srcWidth;
-      probeCanvas.height = srcHeight;
-      const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
-      if (probeCtx) {
-        probeCtx.clearRect(0, 0, srcWidth, srcHeight);
-        if (probeFrame.canvas) {
-          probeCtx.drawImage(probeFrame.canvas, 0, 0, srcWidth, srcHeight);
-        } else if (probeFrame.dataUrl) {
-          const probeImg = await this.decodeDataUrlToImage(probeFrame.dataUrl);
-          probeCtx.drawImage(probeImg, 0, 0, srcWidth, srcHeight);
-        }
-        const probeData = probeCtx.getImageData(0, 0, srcWidth, srcHeight);
-        crop = detectActiveViewportBounds(probeData.data, srcWidth, srcHeight);
-      }
-    }
+    const videoTrack = this.runner.getDvrVideoTrack();
+    if (videoTrack && videoTrack.chunks.length > 0) {
+      const scaleX = baseDims.width > 0 ? videoTrack.width / baseDims.width : 1;
+      const scaleY = baseDims.height > 0 ? videoTrack.height / baseDims.height : 1;
 
-    // Scale to crisp 480px max width for fast encoding and compact inline chat GIF playback
-    const maxGifWidth = 480;
-    const scale = crop.width > maxGifWidth ? maxGifWidth / crop.width : 1;
-    const targetWidth = Math.max(64, Math.round(crop.width * scale));
-    const targetHeight = Math.max(36, Math.round(crop.height * scale));
-
-    const scratchCanvas = document.createElement('canvas');
-    scratchCanvas.width = targetWidth;
-    scratchCanvas.height = targetHeight;
-    const ctx = scratchCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Failed to acquire 2D context for GIF encoding.');
-    }
-    ctx.imageSmoothingEnabled = false;
-
-    const gifFrames: GifFrameInput[] = [];
-
-    for (let i = 0; i < selectedFrames.length; i++) {
-      const f = selectedFrames[i];
-      ctx.fillStyle = '#090D16';
-      ctx.fillRect(0, 0, targetWidth, targetHeight);
-      if (f.canvas) {
-        ctx.drawImage(
-          f.canvas,
-          crop.x,
-          crop.y,
-          crop.width,
-          crop.height,
-          0,
-          0,
-          targetWidth,
-          targetHeight
-        );
-      } else {
-        const img = await this.decodeDataUrlToImage(f.dataUrl);
-        ctx.drawImage(
-          img,
-          crop.x,
-          crop.y,
-          crop.width,
-          crop.height,
-          0,
-          0,
-          targetWidth,
-          targetHeight
-        );
-      }
-      const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
-
-      const isLastFrame = i === selectedFrames.length - 1;
-      let frameDelayMs = this.dvrBuffer.captureIntervalMs;
-      if (i + 1 < selectedFrames.length) {
-        const rawDelta = selectedFrames[i + 1].timestampMs - f.timestampMs;
-        if (Number.isFinite(rawDelta) && rawDelta >= 15 && rawDelta <= 250) {
-          frameDelayMs = Math.round(rawDelta);
-        }
-      }
-
-      gifFrames.push({
-        rgba: new Uint8Array(imageData.data),
-        delayMs: isLastFrame ? 900 : frameDelayMs
+      const encoded = await exportDvrVideoTrackToMp4({
+        videoTrack,
+        endIndex: this.activeDvrIndex,
+        maxDurationSec: this.dvrDurationSec,
+        audio: this.runner.getDvrAudio(),
+        holdDurationMs: shapes.length > 0 ? 1500 : 0,
+        onDrawFinalFrame:
+          shapes.length > 0
+            ? (ctx) => {
+                ctx.save();
+                if (scaleX !== 1 || scaleY !== 1) {
+                  ctx.scale(scaleX, scaleY);
+                }
+                for (const shape of shapes) {
+                  this.annotator.renderShape(ctx, shape);
+                }
+                ctx.restore();
+              }
+            : undefined,
+        onProgress,
       });
+
+      return {
+        bytes: encoded.bytes,
+        width: encoded.width,
+        height: encoded.height,
+        frameCount: encoded.frameCount,
+        durationSec: encoded.durationSec,
+        fps: encoded.fps,
+        hasAudio: encoded.hasAudio,
+      };
     }
 
-    // If no DVR frames were buffered yet, capture a single unannotated frame from the live game canvas
-    if (gifFrames.length === 0) {
-      const liveCanvas = this.runner.getGameCanvas();
-      ctx.fillStyle = '#090D16';
-      ctx.fillRect(0, 0, targetWidth, targetHeight);
-      if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
-        const liveCtx = liveCanvas.getContext('2d');
-        if (liveCtx) {
-          const liveData = liveCtx.getImageData(0, 0, liveCanvas.width, liveCanvas.height);
-          crop = detectActiveViewportBounds(liveData.data, liveCanvas.width, liveCanvas.height);
-        }
-        ctx.drawImage(
-          liveCanvas,
-          crop.x,
-          crop.y,
-          crop.width,
-          crop.height,
-          0,
-          0,
-          targetWidth,
-          targetHeight
-        );
-      }
-      const fallbackData = ctx.getImageData(0, 0, targetWidth, targetHeight);
-      gifFrames.push({
-        rgba: new Uint8Array(fallbackData.data),
-        delayMs: 900
-      });
+    const encoderErr = this.runner.getDvrEncoderError();
+    if (encoderErr) {
+      throw new Error(encoderErr);
     }
 
-    const gifBytes = encodeAnimatedGif({
-      width: targetWidth,
-      height: targetHeight,
-      frames: gifFrames
+    const liveCanvas = this.runner.getFrozenCanvas();
+    if (!liveCanvas || liveCanvas.width <= 0 || liveCanvas.height <= 0) {
+      throw new Error('No live game canvas or 60 FPS DVR frames captured yet to encode MP4.');
+    }
+    const liveW = liveCanvas.width;
+    const liveH = liveCanvas.height;
+    let liveGameBounds = { x: 0, y: 0, width: liveW, height: liveH };
+    const liveCtx = liveCanvas.getContext('2d');
+    if (liveCtx) {
+      const liveData = liveCtx.getImageData(0, 0, liveW, liveH);
+      liveGameBounds = detectActiveViewportBounds(liveData.data, liveW, liveH);
+    }
+
+    const scaleX = baseDims.width > 0 ? liveW / baseDims.width : 1;
+    const scaleY = baseDims.height > 0 ? liveH / baseDims.height : 1;
+    const { crop, targetWidth, targetHeight } = computeVideoExportLayout({
+      srcWidth: liveW,
+      srcHeight: liveH,
+      gameBounds: liveGameBounds,
     });
 
-    const spanSec =
-      selectedFrames.length >= 2
-        ? (selectedFrames[selectedFrames.length - 1].timestampMs - selectedFrames[0].timestampMs) /
-          1000
-        : (selectedFrames.length * this.dvrBuffer.captureIntervalMs) / 1000;
-    const durationSec = Number(Math.max(0.04, spanSec).toFixed(2));
-    return {
-      dataUrl: gifBytesToDataUrl(gifBytes),
+    const mp4Frames: Mp4FrameInput[] = [
+      {
+        source: liveCanvas,
+        timestampMs: performance.now(),
+        durationMs: shapes.length > 0 ? 1500 : 900,
+      },
+    ];
+
+    const encoded = await encodeMp4Video({
       width: targetWidth,
       height: targetHeight,
-      frameCount: gifFrames.length,
-      durationSec
+      crop,
+      frames: mp4Frames,
+      audio: this.runner.getDvrAudio(),
+      framerate: 60,
+      onDrawFinalFrame:
+        shapes.length > 0
+          ? (ctx) => {
+              ctx.save();
+              if (scaleX !== 1 || scaleY !== 1) {
+                ctx.scale(scaleX, scaleY);
+              }
+              for (const shape of shapes) {
+                this.annotator.renderShape(ctx, shape);
+              }
+              ctx.restore();
+            }
+          : undefined,
+      onProgress,
+    });
+
+    return {
+      bytes: encoded.bytes,
+      width: encoded.width,
+      height: encoded.height,
+      frameCount: encoded.frameCount,
+      durationSec: encoded.durationSec,
+      fps: encoded.fps,
+      hasAudio: encoded.hasAudio,
     };
   }
 
-  private async handleSendGifToChat(): Promise<void> {
-    if (this.lastBuildFailure && !this.runner.isRunning()) {
-      await this.handleSendBuildErrorToChat();
-      return;
-    }
+  private async exportVideoBugPayload(busyTarget: 'attach' | 'send' | 'download') {
+    const mp4Result = await this.buildDvrMp4((encoded, total) => {
+      if (total > 0) {
+        const pct = Math.min(100, Math.round((encoded / total) * 100));
+        this.setDockBusy(true, busyTarget, pct);
+      }
+    });
 
-    const gifBtn = this.bugBarEl.querySelector('#btn-send-gif-chat') as HTMLButtonElement | null;
-    const sendBtn = this.bugBarEl.querySelector('#btn-send-bug-chat') as HTMLButtonElement | null;
-    if (gifBtn) gifBtn.disabled = true;
-    if (sendBtn) sendBtn.disabled = true;
+    const note = this.getComposerElement()?.value.trim() || '';
+    const consoleLogs = this.includeLogs ? this.runner.getConsoleLogs() : [];
 
-    try {
-      StudioNotifier.info('Encoding 10s DVR replay (25 FPS) into animated GIF...', 2400);
-      const gifResult = await this.buildDvrAnimatedGifDataUrl();
-
-      const noteInput = this.bugBarEl.querySelector('#bug-note-input') as HTMLInputElement | null;
-      const includeLogsCheckbox = this.bugBarEl.querySelector(
-        '#include-logs-checkbox'
-      ) as HTMLInputElement | null;
-
-      const note = noteInput?.value.trim() || '';
-      const includeLogs = includeLogsCheckbox ? includeLogsCheckbox.checked : true;
-      const consoleLogs = includeLogs ? this.runner.getConsoleLogs() : [];
-
-      const currentFrame = this.dvrBuffer.getFrameAt(this.activeDvrIndex);
-      const endOffset = currentFrame
-        ? currentFrame.relativeSec === 0
+    const relSec = this.getDvrRelativeSec(this.activeDvrIndex);
+    const endOffset =
+      relSec !== null
+        ? relSec === 0
           ? 'live (0.0s)'
-          : `${currentFrame.relativeSec.toFixed(2)}s`
+          : `${relSec.toFixed(2)}s`
         : 'live';
 
-      const filename = `playtest-clip-${Date.now()}.gif`;
-      const res = await sendBugToChat({
+    const audioTag = mp4Result.hasAudio ? ' + AAC audio' : '';
+    const filename = `playtest-clip-${Date.now()}.mp4`;
+    return {
+      filename,
+      audioTag,
+      mp4Result,
+      payload: {
         filename,
-        imageDataUrl: gifResult.dataUrl,
+        captureBytes: mp4Result.bytes,
+        mimeType: 'video/mp4',
         note,
         consoleLogs,
         workspace: getWorkspacePath() || '.',
         pkg: this.activePkg,
-        frameOffset: `${gifResult.frameCount}f (${gifResult.durationSec}s DVR → ${endOffset})`,
-        resolution: `${gifResult.width}x${gifResult.height}`,
-        width: gifResult.width,
-        height: gifResult.height
-      });
+        frameOffset: `${mp4Result.frameCount}f @ ${mp4Result.fps}fps (${mp4Result.durationSec}s DVR${audioTag} -> ${endOffset})`,
+        resolution: `${mp4Result.width}x${mp4Result.height}`,
+        width: mp4Result.width,
+        height: mp4Result.height,
+      },
+    };
+  }
 
+  private async handleSendVideoToChat(): Promise<void> {
+    this.setDockBusy(true, 'send');
+
+    try {
+      StudioNotifier.info(`Exporting ${this.dvrDurationSec}s 60 FPS DVR clip (.mp4)...`, 2200);
+      const { filename, audioTag, mp4Result, payload } = await this.exportVideoBugPayload('send');
+      const res = await sendBugToChat(payload);
       StudioNotifier.success(
-        `Delivered 10s DVR GIF "${res.filename || filename}" (${gifResult.frameCount} frames) to chat!`
+        `Sent ${this.dvrDurationSec}s DVR MP4 "${res.filename || filename}" (${mp4Result.frameCount} frames @ ${mp4Result.fps}fps${audioTag}) to chat.`
       );
-      if (noteInput) {
-        noteInput.value = '';
-      }
+      this.clearComposer();
     } catch (err: any) {
-      StudioNotifier.error('Failed to encode or send 10s DVR GIF', err?.message || String(err));
+      StudioNotifier.error(
+        `Failed to encode or send ${this.dvrDurationSec}s DVR MP4`,
+        err?.message || String(err)
+      );
     } finally {
-      if (gifBtn) gifBtn.disabled = false;
-      if (sendBtn) sendBtn.disabled = false;
+      this.setDockBusy(false);
     }
   }
 
-  private async handleSendBugToChat(): Promise<void> {
-    if (this.lastBuildFailure && !this.runner.isRunning()) {
-      await this.handleSendBuildErrorToChat();
-      return;
-    }
-
-    await this.ensurePausedFrameLoaded();
-
-    const sendBtn = this.bugBarEl.querySelector('#btn-send-bug-chat') as HTMLButtonElement | null;
-    const gifBtn = this.bugBarEl.querySelector('#btn-send-gif-chat') as HTMLButtonElement | null;
-    if (sendBtn) sendBtn.disabled = true;
-    if (gifBtn) gifBtn.disabled = true;
+  private async handleAttachVideoToChat(): Promise<void> {
+    this.setDockBusy(true, 'attach');
 
     try {
-      const noteInput = this.bugBarEl.querySelector('#bug-note-input') as HTMLInputElement | null;
-      const includeLogsCheckbox = this.bugBarEl.querySelector(
-        '#include-logs-checkbox'
-      ) as HTMLInputElement | null;
+      StudioNotifier.info(`Exporting ${this.dvrDurationSec}s 60 FPS DVR clip (.mp4) to attach...`, 2200);
+      const { filename, audioTag, mp4Result, payload } = await this.exportVideoBugPayload('attach');
+      const res = await attachBugToChat(payload);
+      const logsSuffix = this.includeLogs ? ' + Logs' : '';
+      this.attachedSummary = `${this.dvrDurationSec}s Clip${logsSuffix}`;
+      StudioNotifier.success(
+        `Attached ${this.dvrDurationSec}s DVR MP4 "${res.filename || filename}" (${mp4Result.frameCount} frames @ ${mp4Result.fps}fps${audioTag}).`
+      );
+      this.clearComposer();
+    } catch (err: any) {
+      StudioNotifier.error(
+        `Failed to attach ${this.dvrDurationSec}s DVR MP4`,
+        err?.message || String(err)
+      );
+    } finally {
+      this.setDockBusy(false);
+    }
+  }
 
-      const note = noteInput?.value.trim() || '';
-      const includeLogs = includeLogsCheckbox ? includeLogsCheckbox.checked : true;
-      const consoleLogs = includeLogs ? this.runner.getConsoleLogs() : [];
+  private async handleDownloadVideo(): Promise<void> {
+    if (!this.hostCaps.canDownloadFile || !this.runner.isRunning()) {
+      return;
+    }
+    this.setDockBusy(true, 'download');
 
-      const smartExport = this.annotator.exportSmartComposite();
-      const currentFrame = this.dvrBuffer.getFrameAt(this.activeDvrIndex);
-      const frameOffset = currentFrame
-        ? currentFrame.relativeSec === 0
+    try {
+      StudioNotifier.info(`Exporting ${this.dvrDurationSec}s 60 FPS DVR clip (.mp4) to save...`, 2200);
+      const { filename, audioTag, mp4Result, payload } = await this.exportVideoBugPayload('download');
+      const res = await downloadCaptureFile(payload);
+      if (res.cancelled) {
+        StudioNotifier.info('MP4 save cancelled.', 2200);
+        return;
+      }
+      StudioNotifier.success(
+        `Saved ${this.dvrDurationSec}s DVR MP4 "${res.filename || filename}" (${mp4Result.frameCount} frames @ ${mp4Result.fps}fps${audioTag}).`
+      );
+    } catch (err: any) {
+      StudioNotifier.error(
+        `Failed to save ${this.dvrDurationSec}s DVR MP4`,
+        err?.message || String(err)
+      );
+    } finally {
+      this.setDockBusy(false);
+    }
+  }
+
+  private async handleDownloadFrame(): Promise<void> {
+    if (!this.hostCaps.canDownloadFile || !this.runner.isRunning()) {
+      return;
+    }
+    this.setDockBusy(true, 'download');
+
+    try {
+      await this.ensurePausedFrameLoaded();
+      const { filename, params } = this.collectFrameBugPayload();
+      const res = await downloadCaptureFile(params);
+      if (res.cancelled) {
+        StudioNotifier.info('Frame save cancelled.', 2200);
+        return;
+      }
+      StudioNotifier.success(`Saved "${res.filename || filename}".`);
+    } catch (err: any) {
+      StudioNotifier.error('Failed to save annotated frame', err?.message || String(err));
+    } finally {
+      this.setDockBusy(false);
+    }
+  }
+
+  private collectFrameBugPayload() {
+    const note = this.getComposerElement()?.value.trim() || '';
+    const consoleLogs = this.includeLogs ? this.runner.getConsoleLogs() : [];
+
+    const smartExport = this.annotator.exportSmartComposite();
+    const relSec = this.getDvrRelativeSec(this.activeDvrIndex);
+    const frameOffset =
+      relSec !== null
+        ? relSec === 0
           ? 'live (0.0s)'
-          : `${currentFrame.relativeSec.toFixed(2)}s`
+          : `${relSec.toFixed(2)}s`
         : 'live';
 
-      const filename = `playtest-bug-${Date.now()}.png`;
-      const res = await sendBugToChat({
+    const filename = `playtest-bug-${Date.now()}.png`;
+    return {
+      filename,
+      params: {
         filename,
         imageDataUrl: smartExport.dataUrl,
         note,
@@ -1724,194 +2543,105 @@ export class PlaytestStudioUI {
         frameOffset,
         resolution: `${smartExport.width}x${smartExport.height}`,
         width: smartExport.width,
-        height: smartExport.height
-      });
+        height: smartExport.height,
+      },
+    };
+  }
 
-      StudioNotifier.success(`Delivered "${res.filename || filename}" to Antigravity chat!`);
-      if (noteInput) {
-        noteInput.value = '';
-      }
+  private async handleAttachBugToChat(): Promise<void> {
+    this.setDockBusy(true, 'attach');
+
+    try {
+      await this.ensurePausedFrameLoaded();
+      const { filename, params } = this.collectFrameBugPayload();
+      const res = await attachBugToChat(params);
+      const logsSuffix = this.includeLogs ? ' + Logs' : '';
+      this.attachedSummary = `Frame${logsSuffix}`;
+      StudioNotifier.success(`Attached "${res.filename || filename}" to your next chat message.`);
+      this.clearComposer();
     } catch (err: any) {
-      StudioNotifier.error('Failed to send bug report to chat', err?.message || String(err));
+      StudioNotifier.error('Failed to attach frame to chat context', err?.message || String(err));
     } finally {
-      if (sendBtn) sendBtn.disabled = false;
-      if (gifBtn) gifBtn.disabled = false;
+      this.setDockBusy(false);
+    }
+  }
+
+  private async handleSendBugToChat(): Promise<void> {
+    this.setDockBusy(true, 'send');
+
+    try {
+      await this.ensurePausedFrameLoaded();
+      const { filename, params } = this.collectFrameBugPayload();
+      const res = await sendBugToChat(params);
+      StudioNotifier.success(`Sent "${res.filename || filename}" to chat.`);
+      this.clearComposer();
+    } catch (err: any) {
+      StudioNotifier.error('Failed to send annotated frame', err?.message || String(err));
+    } finally {
+      this.setDockBusy(false);
     }
   }
 
   private setBuildButtonsLoading(loading: boolean): void {
     const headerBtn = this.headerEl.querySelector('#btn-build-run') as HTMLButtonElement | null;
-    const headerLabel = this.headerEl.querySelector('#build-btn-label');
     const readyBtn = this.viewportEl.querySelector('#btn-ready-build') as HTMLButtonElement | null;
 
-    if (headerBtn) headerBtn.disabled = loading;
+    if (headerBtn) {
+      headerBtn.disabled = loading;
+      if (loading) {
+        headerBtn.innerHTML = ICONS.spinner;
+        headerBtn.setAttribute('data-tip', 'Compiling Go WASM...');
+        headerBtn.setAttribute('aria-label', 'Compiling Go WASM');
+      } else if (this.runner.isRunning()) {
+        headerBtn.innerHTML = ICONS.rebuild;
+        headerBtn.setAttribute('data-tip', 'Rebuild & Relaunch WASM');
+        headerBtn.setAttribute('aria-label', 'Rebuild and Relaunch WASM');
+      } else {
+        headerBtn.innerHTML = ICONS.play;
+        headerBtn.setAttribute('data-tip', 'Compile & Run Go WASM');
+        headerBtn.setAttribute('aria-label', 'Compile and Run Go WASM');
+      }
+    }
+
     if (readyBtn) {
       readyBtn.disabled = loading;
       readyBtn.innerHTML = loading
-        ? '<span>⏳ Compiling &amp; Launching WASM...</span>'
-        : '<span>▶ Compile &amp; Launch Ebitengine WASM</span>';
-    }
-    if (headerLabel) {
-      headerLabel.textContent = loading ? '⏳ Building...' : '🚀 Run';
+        ? `${ICONS.spinner}<span>Building...</span>`
+        : `${ICONS.play}<span>Run Game</span>`;
     }
   }
 
   private updateHeaderInputsUI(): void {
     const ws = getWorkspacePath();
-    const headerWsInput = this.headerEl.querySelector(
-      '#workspace-input'
-    ) as HTMLInputElement | null;
     const readyWsInput = this.viewportEl.querySelector(
       '#ready-workspace-input'
     ) as HTMLInputElement | null;
-    if (headerWsInput && headerWsInput.value !== ws) {
-      headerWsInput.value = ws;
-    }
     if (readyWsInput && readyWsInput.value !== ws) {
       readyWsInput.value = ws;
     }
-    const projectLabelEl = this.headerEl.querySelector(
+    const projectPillEl = this.headerEl.querySelector(
       '#playtest-project-label'
     ) as HTMLElement | null;
-    if (projectLabelEl) {
-      projectLabelEl.textContent = this.formatProjectBadgeLabel(ws, this.activePkg);
+    const projectTextEl = this.headerEl.querySelector(
+      '#playtest-project-text'
+    ) as HTMLElement | null;
+    if (projectTextEl) {
+      projectTextEl.textContent = this.formatProjectBadgeLabel(ws, this.activePkg);
+    }
+    if (projectPillEl) {
       const tip = ws
-        ? `${ws} (${this.activePkg || '.'}) — Click to switch project`
-        : 'Click to open a Go game project';
-      projectLabelEl.setAttribute('title', tip);
-    }
-    const fullLink = this.headerEl.querySelector('#btn-full-studio') as HTMLAnchorElement | null;
-    if (fullLink) {
-      fullLink.href = getFullStudioUrl();
-    }
-  }
-
-  private updateSessionBadgeUI(): void {
-    const sid = getSessionId();
-    const badge = this.headerEl.querySelector('#btn-session-badge');
-    const fullLink = this.headerEl.querySelector('#btn-full-studio') as HTMLAnchorElement | null;
-
-    if (badge) {
-      const dot = badge.querySelector('.status-dot');
-      const text = badge.querySelector('#session-badge-text');
-      if (sid && sid !== 'standalone') {
-        badge.className = 'session-badge connected';
-        if (dot) dot.className = 'status-dot online';
-        if (text) text.textContent = `${sid.slice(0, 8)}...`;
-        const tip = `Session: ${sid.slice(0, 8)}... (Click to switch)`;
-        badge.setAttribute('data-tooltip', tip);
-        badge.setAttribute('title', tip);
-      } else {
-        badge.className = 'session-badge disconnected';
-        if (dot) dot.className = 'status-dot offline';
-        if (text) text.textContent = 'Standalone';
-        const tip = 'Session: Standalone (Click to connect)';
-        badge.setAttribute('data-tooltip', tip);
-        badge.setAttribute('title', tip);
-      }
-    }
-
-    if (fullLink) {
-      fullLink.href = getFullStudioUrl();
-    }
-  }
-
-  private async openSessionSwitcherModal(): Promise<void> {
-    const existing = document.getElementById('session-switcher-modal');
-    if (existing) existing.remove();
-
-    const overlay = document.createElement('div');
-    overlay.id = 'session-switcher-modal';
-    overlay.className = 'modal-overlay';
-
-    overlay.innerHTML = `
-      <div class="modal-dialog session-modal-dialog">
-        <div class="modal-header">
-          <span class="modal-title">Connect Antigravity Session</span>
-          <button type="button" class="modal-close-btn" id="session-modal-close">✕</button>
-        </div>
-        <div class="modal-body">
-          <div class="session-manual-row">
-            <input
-              type="text"
-              id="manual-session-input"
-              class="input-text"
-              placeholder="Paste Session UUID or 'standalone'"
-              value="${this.escapeAttr(getSessionId() || '')}"
-            />
-            <button type="button" id="btn-apply-session" class="btn btn-primary btn-sm">Connect</button>
-          </div>
-          <div id="recent-sessions-list" class="recent-sessions-list">
-            <div class="session-loading">Loading recent Antigravity sessions...</div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const close = () => overlay.remove();
-    overlay.querySelector('#session-modal-close')?.addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
-
-    overlay.querySelector('#btn-apply-session')?.addEventListener('click', () => {
-      const input = overlay.querySelector('#manual-session-input') as HTMLInputElement;
-      const val = input.value.trim();
-      if (val) {
-        try {
-          setSessionId(val);
-          StudioNotifier.success(`Connected to session ${val}`);
-          close();
-        } catch (err: any) {
-          StudioNotifier.error('Invalid Session ID', err?.message || String(err));
-        }
-      }
-    });
-
-    document.body.appendChild(overlay);
-
-    const listEl = overlay.querySelector('#recent-sessions-list') as HTMLElement;
-    try {
-      const sessions = await fetchRecentSessions();
-      if (sessions.length === 0) {
-        listEl.innerHTML = '<div class="session-empty">No recent sessions found.</div>';
-        return;
-      }
-      listEl.innerHTML = sessions
-        .map(
-          (s) => `
-          <button type="button" class="session-item-btn" data-sid="${this.escapeAttr(s.id)}">
-            <span class="session-item-id">${this.escapeHtml(s.id)}</span>
-            <span class="session-item-time">${this.escapeHtml(new Date(s.updatedAt).toLocaleTimeString())}</span>
-          </button>
-        `
-        )
-        .join('');
-
-      listEl.querySelectorAll('.session-item-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const sid = (btn as HTMLElement).dataset.sid;
-          if (sid) {
-            setSessionId(sid);
-            StudioNotifier.success(`Connected to session ${sid.slice(0, 8)}...`);
-            close();
-          }
-        });
-      });
-    } catch (err: any) {
-      listEl.innerHTML = `<div class="session-empty">Failed to load sessions: ${this.escapeHtml(err?.message || String(err))}</div>`;
+        ? `${ws} (${this.activePkg || '.'})`
+        : 'Open a Go Ebitengine project';
+      projectPillEl.setAttribute('data-tip', tip);
+      projectPillEl.setAttribute('aria-label', `Project: ${tip}`);
     }
   }
 
   private escapeHtml(str: string): string {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return escapeHtmlStatic(str);
   }
 
   private escapeAttr(str: string): string {
-    return this.escapeHtml(str).replace(/'/g, '&#39;');
+    return escapeHtmlStatic(str).replace(/'/g, '&#39;');
   }
 }

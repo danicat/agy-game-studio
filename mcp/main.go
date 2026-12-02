@@ -16,13 +16,30 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
+	"os"
 
+	"github.com/danicat/agy-game-studio/mcp/playtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func main() {
-	server := NewServer()
+	dataDir := flag.String("data-dir", "", "Persistent plugin data directory for Playtest state, WASM cache, and captures")
+	flag.Parse()
+
+	playtestSvc, err := playtest.NewService(playtest.Config{
+		DataDir:             *dataDir,
+		AppHTMLOverridePath: os.Getenv("AGY_PLAYTEST_APP_HTML"),
+	})
+	if err != nil {
+		log.Fatalf("initialize playtest service: %v", err)
+	}
+	defer func() {
+		_ = playtestSvc.Close()
+	}()
+
+	server := NewServer(playtestSvc)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{MaxLineLength: -1}); err != nil {
 		log.Fatalf("game-studio mcp server failed: %v", err)
 	}

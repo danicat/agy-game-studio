@@ -1,8 +1,16 @@
 {
   "mcpServers": {
     "game-studio": {
-      "command": "node",
-      "args": ["scripts/run-mcp.mjs"]
+      "command": "env",
+      "args": [
+        "${PLUGIN_ROOT}/bin/agy-game-studio-mcp",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "tools": {
+        "open_playtest": {
+          "eager": true
+        }
+      }
     }
   }
 }

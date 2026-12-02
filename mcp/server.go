@@ -16,14 +16,28 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/danicat/agy-game-studio/mcp/media"
 	"github.com/danicat/agy-game-studio/mcp/music"
+	"github.com/danicat/agy-game-studio/mcp/playtest"
 	"github.com/danicat/agy-game-studio/mcp/sfx"
 	"github.com/danicat/agy-game-studio/mcp/sprite"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+const (
+	playtestAppURI         = "ui://playtest/app.html"
+	playtestAppMime        = "text/html;profile=mcp-app"
+	playtestCapturePattern = "playtest://captures/{captureId}/{filename}"
+)
+
+var version = "0.6.0"
 
 // SoundPresetsInput accepts no required arguments.
 type SoundPresetsInput struct{}
@@ -146,62 +160,267 @@ type MusicGenerateInput struct {
 	Location      string   `json:"location,omitempty" jsonschema:"Optional Google Cloud location for Vertex AI or Gemini Enterprise (defaults to global)"`
 }
 
-// NewServer constructs the Game Studio MCP server and registers all audio, sprite, and generative media tools.
-func NewServer() *mcp.Server {
+// OpenPlaytestInput defines optional arguments for opening or updating the Playtest UI pane.
+type OpenPlaytestInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional Go Ebitengine project workspace directory path or file:// URI"`
+	Pkg       string `json:"pkg,omitempty" jsonschema:"Optional relative Go main package path inside workspace (such as . or ./cmd/game)"`
+	AutoBuild bool   `json:"autoBuild,omitempty" jsonschema:"Compile and launch the game automatically when opening the Playtest view"`
+}
+
+// OpenPlaytestOutput provides non-secret initial Playtest state to the MCP App iframe.
+// Loopback upload tokens are never returned here so they never enter model trajectories;
+// the iframe fetches them via the app-only playtest_get_state tool.
+type OpenPlaytestOutput struct {
+	Workspace      string   `json:"workspace"`
+	Pkg            string   `json:"pkg"`
+	Packages       []string `json:"packages"`
+	HasGoMod       bool     `json:"hasGoMod"`
+	AutoBuild      bool     `json:"autoBuild"`
+	Muted          bool     `json:"muted"`
+	DvrDurationSec int      `json:"dvrDurationSec"`
+	Theme          string   `json:"theme"`
+	RunnerOrigin   string   `json:"runnerOrigin"`
+}
+
+// PlaytestGetStateInput defines arguments for the app-only playtest_get_state tool.
+type PlaytestGetStateInput struct{}
+
+// PlaytestStateOutput delivers current Playtest state, read-only env diagnostics, and loopback capture upload credentials strictly to the MCP App UI.
+type PlaytestStateOutput struct {
+	Workspace        string             `json:"workspace"`
+	Pkg              string             `json:"pkg"`
+	Packages         []string           `json:"packages"`
+	HasGoMod         bool               `json:"hasGoMod"`
+	Muted            bool               `json:"muted"`
+	DvrDurationSec   int                `json:"dvrDurationSec"`
+	Theme            string             `json:"theme"`
+	RunnerOrigin     string             `json:"runnerOrigin"`
+	CaptureUploadURL string             `json:"captureUploadUrl"`
+	UploadToken      string             `json:"uploadToken"`
+	EnvStatus        playtest.EnvStatus `json:"envStatus"`
+}
+
+// PlaytestBuildInput defines arguments for the app-only playtest_build tool.
+type PlaytestBuildInput struct {
+	Workspace string `json:"workspace" jsonschema:"Go project workspace directory path"`
+	Pkg       string `json:"pkg,omitempty" jsonschema:"Optional relative Go main package path"`
+}
+
+// PlaytestSetPreferencesInput defines arguments for the app-only playtest_set_preferences tool.
+type PlaytestSetPreferencesInput struct {
+	Workspace      *string `json:"workspace,omitempty" jsonschema:"Active Go project workspace path"`
+	Pkg            *string `json:"pkg,omitempty" jsonschema:"Active Go main package relative path"`
+	Muted          *bool   `json:"muted,omitempty" jsonschema:"Game audio mute preference"`
+	DvrDurationSec *int    `json:"dvrDurationSec,omitempty" jsonschema:"DVR video buffer duration in seconds (5 to 120, default 30)"`
+	Theme          *string `json:"theme,omitempty" jsonschema:"UI appearance preference (host, light, or dark)"`
+}
+
+// PlaytestFsInfoInput defines arguments for the app-only playtest_fs_info tool.
+type PlaytestFsInfoInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional active workspace directory"`
+}
+
+// PlaytestFsListInput defines arguments for the app-only playtest_fs_list tool.
+type PlaytestFsListInput struct {
+	Dir string `json:"dir,omitempty" jsonschema:"Directory path to list"`
+}
+
+// NewServer constructs the Game Studio MCP server and registers all audio, sprite, media, and Playtest MCP App tools/resources.
+func NewServer(playtestSvc *playtest.Service) *mcp.Server {
+	if playtestSvc == nil {
+		panic("playtest.Service is required to construct Game Studio MCP server")
+	}
+
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "agy-game-studio",
-		Version: "0.4.0",
+		Version: version,
 	}, nil)
+
+	appUIMeta := mcp.Meta{
+		"ui": map[string]any{
+			"prefersBorder": false,
+			"csp": map[string]any{
+				"frameDomains":   []string{playtestSvc.Origin()},
+				"connectDomains": []string{playtestSvc.Origin()},
+			},
+		},
+	}
+	appOnlyMeta := mcp.Meta{
+		"ui": map[string]any{
+			"visibility": []string{"app"},
+		},
+	}
+	modelOnlyMeta := mcp.Meta{
+		"ui": map[string]any{
+			"visibility": []string{"model"},
+		},
+	}
+	playtestEntryMeta := mcp.Meta{
+		"ui/resourceUri": playtestAppURI,
+		"ui": map[string]any{
+			"resourceUri": playtestAppURI,
+			"visibility":  []string{"model", "app"},
+		},
+		"com.google.antigravity/ui": map[string]any{
+			"entrypoints": []map[string]any{
+				{"type": "aux_pane", "title": "Game Dev Studio"},
+			},
+		},
+	}
+
+	server.AddResource(&mcp.Resource{
+		URI:         playtestAppURI,
+		Name:        "Game Dev Studio Playtest UI",
+		Title:       "Game Dev Studio Playtest",
+		Description: "Interactive 60 FPS Ebitengine WASM Playtest UI with configurable DVR scrubber and bug annotation canvas",
+		MIMEType:    playtestAppMime,
+		Meta:        appUIMeta,
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		htmlDoc, err := playtestSvc.AppHTML()
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{
+					URI:      req.Params.URI,
+					MIMEType: playtestAppMime,
+					Text:     htmlDoc,
+					Meta:     appUIMeta,
+				},
+			},
+		}, nil
+	})
+
+	server.AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: playtestCapturePattern,
+		Name:        "Playtest Bug Capture",
+		Title:       "Playtest Screenshot or Configurable DVR MP4 Capture",
+		Description: "Annotated PNG frame or configurable DVR H.264 MP4 video saved from Game Dev Studio Playtest",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		parsed, err := url.Parse(req.Params.URI)
+		if err != nil || parsed.Scheme != "playtest" || parsed.Host != "captures" {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		trimmedPath := strings.TrimPrefix(parsed.Path, "/")
+		parts := strings.Split(trimmedPath, "/")
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		data, mimeType, err := playtestSvc.ReadCapture(parts[0], parts[1])
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, mcp.ResourceNotFoundError(req.Params.URI)
+			}
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{
+					URI:      req.Params.URI,
+					MIMEType: mimeType,
+					Blob:     data,
+				},
+			},
+		}, nil
+	})
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sound_presets",
 		Description: "List built-in SFX archetype presets, music wave types, YM2612 FM patches, and classical tempo markings",
+		Meta:        modelOnlyMeta,
 	}, handleSoundPresets)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_synthesize",
 		Description: "Synthesize and analyze a .music DSL score to 16-bit 44.1 kHz stereo WAV and optional per-track binary stems",
+		Meta:        modelOnlyMeta,
 	}, handleMusicSynthesize)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_validate",
 		Description: "Validate a .music DSL score against production BGM music theory, consonance, drift, channel count, and duration rules",
+		Meta:        modelOnlyMeta,
 	}, handleMusicValidate)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sfx_synthesize",
 		Description: "Synthesize and validate a .sfx DSL sound effect cue to 16-bit 44.1 kHz stereo WAV",
+		Meta:        modelOnlyMeta,
 	}, handleSFXSynthesize)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_inspect",
 		Description: "Inspect a .sprite container, binary .aseprite/.ase file, or .png sprite sheet and optionally export a rendered PNG",
+		Meta:        modelOnlyMeta,
 	}, handleSpriteInspect)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_compile",
 		Description: "Compile a .sprite DSL specification and optionally export packed PNG sheets, Aseprite binaries, JSON manifests, previews, and GIFs",
+		Meta:        modelOnlyMeta,
 	}, handleSpriteCompile)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_normalize",
 		Description: "Strip chroma-key backgrounds, center and ground frames, and export normalized PNG, JSON, .sprite, .aseprite, and GIF sprite sheets",
+		Meta:        modelOnlyMeta,
 	}, handleSpriteNormalize)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_extract_palette",
 		Description: "Extract 4-step material shading ramps from a reference character sheet image as .sprite DSL ramp directives",
+		Meta:        modelOnlyMeta,
 	}, handleSpriteExtractPalette)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "image_generate",
 		Description: "Generate or edit game images, character sheets, and chroma-key sprite grids using Google Nano Banana models",
+		Meta:        modelOnlyMeta,
 	}, handleImageGenerate)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_generate",
 		Description: "Generate 44.1 kHz stereo songs, instrumental loops, and soundtracks using Google Lyria 3 models",
+		Meta:        modelOnlyMeta,
 	}, handleMusicGenerate)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "open_playtest",
+		Title:       "Game Dev Studio",
+		Description: "Open or update the Game Dev Studio 60 FPS Ebitengine WASM Playtest UI pane with optional project path and auto-build",
+		Meta:        playtestEntryMeta,
+	}, makeOpenPlaytestHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_get_state",
+		Description: "App-only: return current Playtest session state and loopback capture upload credentials",
+		Meta:        appOnlyMeta,
+	}, makePlaytestGetStateHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_build",
+		Description: "App-only: compile a Go Ebitengine workspace package to WASM for live Playtest execution",
+		Meta:        appOnlyMeta,
+	}, makePlaytestBuildHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_set_preferences",
+		Description: "App-only: eagerly persist active Playtest workspace, package, audio mute, and DVR duration state",
+		Meta:        appOnlyMeta,
+	}, makePlaytestSetPreferencesHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_fs_info",
+		Description: "App-only: return default quick-navigation directories for the Playtest project picker",
+		Meta:        appOnlyMeta,
+	}, makePlaytestFsInfoHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_fs_list",
+		Description: "App-only: list subdirectories and discover Go packages inside an allowed project folder",
+		Meta:        appOnlyMeta,
+	}, makePlaytestFsListHandler(playtestSvc))
 
 	return server
 }
@@ -348,7 +567,24 @@ func handleSpriteExtractPalette(_ context.Context, _ *mcp.CallToolRequest, in Sp
 	return nil, rep, nil
 }
 
-func handleImageGenerate(ctx context.Context, _ *mcp.CallToolRequest, in ImageGenerateInput) (*mcp.CallToolResult, media.ImageGenerateReport, error) {
+func reportToolProgress(ctx context.Context, req *mcp.CallToolRequest, progress, total float64, message string) {
+	if req == nil || req.Session == nil || req.Params == nil {
+		return
+	}
+	tok := req.Params.GetProgressToken()
+	if tok == nil {
+		return
+	}
+	_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+		ProgressToken: tok,
+		Progress:      progress,
+		Total:         total,
+		Message:       message,
+	})
+}
+
+func handleImageGenerate(ctx context.Context, req *mcp.CallToolRequest, in ImageGenerateInput) (*mcp.CallToolResult, media.ImageGenerateReport, error) {
+	reportToolProgress(ctx, req, 0, 2, "Generating image with Nano Banana...")
 	rep, err := media.GenerateImage(ctx, media.ImageOptions{
 		Prompt:        in.Prompt,
 		Model:         in.Model,
@@ -369,10 +605,12 @@ func handleImageGenerate(ctx context.Context, _ *mcp.CallToolRequest, in ImageGe
 	if err != nil {
 		return nil, media.ImageGenerateReport{GroundingSources: make([]string, 0)}, err
 	}
+	reportToolProgress(ctx, req, 2, 2, "Image generation complete")
 	return nil, rep, nil
 }
 
-func handleMusicGenerate(ctx context.Context, _ *mcp.CallToolRequest, in MusicGenerateInput) (*mcp.CallToolResult, media.MusicGenerateReport, error) {
+func handleMusicGenerate(ctx context.Context, req *mcp.CallToolRequest, in MusicGenerateInput) (*mcp.CallToolResult, media.MusicGenerateReport, error) {
+	reportToolProgress(ctx, req, 0, 2, "Generating music with Lyria...")
 	rep, err := media.GenerateMusic(ctx, media.MusicOptions{
 		Prompt:        in.Prompt,
 		Model:         in.Model,
@@ -390,5 +628,240 @@ func handleMusicGenerate(ctx context.Context, _ *mcp.CallToolRequest, in MusicGe
 	if err != nil {
 		return nil, media.MusicGenerateReport{}, err
 	}
+	reportToolProgress(ctx, req, 2, 2, "Music generation complete")
 	return nil, rep, nil
+}
+
+const sep2577ProtocolVersion = "2026-07-28"
+
+func shouldSkipListRoots(protocolVersion string) bool {
+	v := strings.TrimSpace(protocolVersion)
+	return v != "" && v >= sep2577ProtocolVersion
+}
+
+func discoverSessionRootWorkspace(ctx context.Context, req *mcp.CallToolRequest) string {
+	if req == nil || req.Session == nil {
+		return ""
+	}
+	if initParams := req.Session.InitializeParams(); initParams != nil && shouldSkipListRoots(initParams.ProtocolVersion) {
+		return ""
+	}
+	caps := req.ClientCapabilities()
+	if caps == nil || (caps.RootsV2 == nil && !caps.Roots.ListChanged) {
+		return ""
+	}
+	rootsCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	rootsRes, err := req.Session.ListRoots(rootsCtx, nil)
+	if err != nil || rootsRes == nil {
+		return ""
+	}
+	firstDir := ""
+	for _, root := range rootsRes.Roots {
+		if root == nil || strings.TrimSpace(root.URI) == "" {
+			continue
+		}
+		norm, normErr := playtest.NormalizeWorkspacePath(root.URI)
+		if normErr != nil {
+			continue
+		}
+		st, statErr := os.Stat(norm)
+		if statErr != nil || !st.IsDir() {
+			continue
+		}
+		if firstDir == "" {
+			firstDir = norm
+		}
+		if playtest.HasEnclosingGoMod(norm) || len(playtest.DiscoverRunnableGoPackages(norm)) > 0 {
+			return norm
+		}
+	}
+	return firstDir
+}
+
+func resolveStoredWorkspace(svc *playtest.Service, st playtest.PersistedState, reqPkg string) (playtest.WorkspaceInfo, bool) {
+	if st.LastWorkspace == "" {
+		return playtest.WorkspaceInfo{}, false
+	}
+	stat, err := os.Stat(st.LastWorkspace)
+	if err != nil || !stat.IsDir() {
+		return playtest.WorkspaceInfo{}, false
+	}
+	fallbackPkg := reqPkg
+	if fallbackPkg == "" {
+		fallbackPkg = st.LastPkg
+	}
+	info, err := svc.ResolveWorkspace(st.LastWorkspace, fallbackPkg)
+	if err != nil && reqPkg == "" && fallbackPkg != "" {
+		info, err = svc.ResolveWorkspace(st.LastWorkspace, "")
+	}
+	if err != nil {
+		return playtest.WorkspaceInfo{}, false
+	}
+	return info, true
+}
+
+func makeOpenPlaytestHandler(svc *playtest.Service) mcp.ToolHandlerFor[OpenPlaytestInput, OpenPlaytestOutput] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in OpenPlaytestInput) (*mcp.CallToolResult, OpenPlaytestOutput, error) {
+		st := svc.GetState()
+		reqWS := strings.TrimSpace(in.Workspace)
+		reqPkg := strings.TrimSpace(in.Pkg)
+
+		out := OpenPlaytestOutput{
+			Pkg:            ".",
+			Packages:       []string{"."},
+			AutoBuild:      in.AutoBuild,
+			Muted:          st.Muted,
+			DvrDurationSec: playtest.ClampDvrDurationSec(st.DvrDurationSec),
+			Theme:          playtest.NormalizeTheme(st.Theme),
+			RunnerOrigin:   svc.Origin(),
+		}
+
+		sessionWS := discoverSessionRootWorkspace(ctx, req)
+
+		if reqWS != "" {
+			info, err := svc.ResolveWorkspace(reqWS, reqPkg)
+			if err != nil {
+				return nil, OpenPlaytestOutput{}, err
+			}
+			out.Workspace = info.Workspace
+			out.Pkg = info.Pkg
+			out.Packages = info.Packages
+			out.HasGoMod = info.HasGoMod
+
+			_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
+		} else if sessionWS != "" {
+			if info, err := svc.ResolveWorkspace(sessionWS, reqPkg); err == nil {
+				out.Workspace = info.Workspace
+				out.Pkg = info.Pkg
+				out.Packages = info.Packages
+				out.HasGoMod = info.HasGoMod
+				_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
+			}
+		} else if info, ok := resolveStoredWorkspace(svc, st, reqPkg); ok {
+			out.Workspace = info.Workspace
+			out.Pkg = info.Pkg
+			out.Packages = info.Packages
+			out.HasGoMod = info.HasGoMod
+		}
+
+		summary := "Opened Game Dev Studio Playtest UI."
+		if out.Workspace != "" {
+			summary = fmt.Sprintf("Opened Game Dev Studio Playtest UI for %s (%s).", out.Workspace, out.Pkg)
+		}
+
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: summary},
+			},
+		}, out, nil
+	}
+}
+
+func makePlaytestGetStateHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestGetStateInput, PlaytestStateOutput] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, _ PlaytestGetStateInput) (*mcp.CallToolResult, PlaytestStateOutput, error) {
+		st := svc.GetState()
+		authSt := media.InspectAuthStatus(ctx)
+		goToolchain, wasmReady := playtest.InspectGoToolchain(ctx)
+		out := PlaytestStateOutput{
+			Pkg:              ".",
+			Packages:         []string{"."},
+			Muted:            st.Muted,
+			DvrDurationSec:   playtest.ClampDvrDurationSec(st.DvrDurationSec),
+			Theme:            playtest.NormalizeTheme(st.Theme),
+			RunnerOrigin:     svc.Origin(),
+			CaptureUploadURL: svc.CaptureUploadURL(),
+			UploadToken:      svc.Token(),
+			EnvStatus: playtest.EnvStatus{
+				GenAIMode:       authSt.Mode,
+				GenAIConfigured: authSt.Configured,
+				GenAIDetail:     authSt.Detail,
+				GoToolchain:     goToolchain,
+				WasmReady:       wasmReady,
+			},
+		}
+
+		if info, ok := resolveStoredWorkspace(svc, st, ""); ok {
+			out.Workspace = info.Workspace
+			out.Pkg = info.Pkg
+			out.Packages = info.Packages
+			out.HasGoMod = info.HasGoMod
+		} else if sessionWS := discoverSessionRootWorkspace(ctx, req); sessionWS != "" {
+			if info, err := svc.ResolveWorkspace(sessionWS, ""); err == nil {
+				out.Workspace = info.Workspace
+				out.Pkg = info.Pkg
+				out.Packages = info.Packages
+				out.HasGoMod = info.HasGoMod
+				_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
+			}
+		}
+
+		return nil, out, nil
+	}
+}
+
+func makePlaytestBuildHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestBuildInput, playtest.BuildResult] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in PlaytestBuildInput) (*mcp.CallToolResult, playtest.BuildResult, error) {
+		reportToolProgress(ctx, req, 0, 100, "Compiling Go WASM (GOOS=js GOARCH=wasm)...")
+
+		done := make(chan struct{})
+		defer close(done)
+		if req != nil && req.Session != nil && req.Params != nil && req.Params.GetProgressToken() != nil {
+			go func() {
+				ticker := time.NewTicker(2 * time.Second)
+				defer ticker.Stop()
+				step := 10.0
+				for {
+					select {
+					case <-done:
+						return
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if step < 90 {
+							step += 10
+						}
+						reportToolProgress(ctx, req, step, 100, "Compiling Go WASM...")
+					}
+				}
+			}()
+		}
+
+		res, err := svc.CompileGoWasm(ctx, in.Workspace, in.Pkg)
+		if err != nil {
+			return nil, playtest.BuildResult{}, err
+		}
+		if res.OK {
+			reportToolProgress(ctx, req, 100, 100, "WASM build ready")
+		} else {
+			reportToolProgress(ctx, req, 100, 100, "WASM compilation failed")
+		}
+		return nil, res, nil
+	}
+}
+
+func makePlaytestSetPreferencesHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestSetPreferencesInput, playtest.PersistedState] {
+	return func(_ context.Context, _ *mcp.CallToolRequest, in PlaytestSetPreferencesInput) (*mcp.CallToolResult, playtest.PersistedState, error) {
+		st, err := svc.UpdatePreferences(in.Workspace, in.Pkg, in.Muted, in.DvrDurationSec, in.Theme)
+		if err != nil {
+			return nil, playtest.PersistedState{}, err
+		}
+		return nil, st, nil
+	}
+}
+
+func makePlaytestFsInfoHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestFsInfoInput, playtest.FsInfo] {
+	return func(_ context.Context, _ *mcp.CallToolRequest, in PlaytestFsInfoInput) (*mcp.CallToolResult, playtest.FsInfo, error) {
+		return nil, svc.GetFsInfo(in.Workspace), nil
+	}
+}
+
+func makePlaytestFsListHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestFsListInput, playtest.FsList] {
+	return func(_ context.Context, _ *mcp.CallToolRequest, in PlaytestFsListInput) (*mcp.CallToolResult, playtest.FsList, error) {
+		res, err := svc.ListDir(in.Dir)
+		if err != nil {
+			return nil, playtest.FsList{}, err
+		}
+		return nil, res, nil
+	}
 }

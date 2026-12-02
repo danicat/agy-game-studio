@@ -1,40 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
   <defs>
-    <linearGradient id="bgLight" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#EEF2FF"/>
-      <stop offset="100%" stop-color="#DBEAFE"/>
-    </linearGradient>
-    <linearGradient id="padBody" x1="24" y1="48" x2="104" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E2E8F0"/>
-    </linearGradient>
-    <linearGradient id="sparkGrad" x1="48" y1="12" x2="80" y2="44" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FBBF24"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </linearGradient>
+    <filter id="gs-sticker-halo" x="-15%" y="-15%" width="130%" height="130%">
+      <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="expanded"/>
+      <feFlood flood-color="#FFFBF5" result="haloColor"/>
+      <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+      <feMerge>
+        <feMergeNode in="whiteRim"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-
-  <!-- Light rounded-square badge with crisp indigo border for light and dark UIs -->
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgLight)" stroke="#6366F1" stroke-width="5"/>
-
-  <!-- AI sparkle above controller -->
-  <path d="M64 12 L69 23 L80 28 L69 33 L64 44 L59 33 L48 28 L59 23 Z"
-        fill="url(#sparkGrad)" stroke="#EA580C" stroke-width="2" stroke-linejoin="round"/>
-
-  <!-- Soft drop shadow under gamepad -->
-  <path d="M36 56 H92 C101 56 107 63 105 73 L99 96 C97 103.6 89 107 82.4 103 L73 96 H55 L45.6 103 C39 107 31 103.6 29 96 L23 73 C21 63 27 56 36 56 Z"
-        fill="#A5B4FC" opacity="0.6"/>
-
-  <!-- High-contrast light gamepad with bold indigo outline -->
-  <path d="M36 50 H92 C101 50 107 57 105 67 L99 90 C97 97.6 89 101 82.4 97 L73 90 H55 L45.6 97 C39 101 31 97.6 29 90 L23 67 C21 57 27 50 36 50 Z"
-        fill="url(#padBody)" stroke="#1E1B4B" stroke-width="6.8" stroke-linejoin="round"/>
-
-  <!-- Bold D-Pad (Left) -->
-  <path d="M41 60 H49 V68 H57 V76 H49 V84 H41 V76 H33 V68 H41 V60 Z"
-        fill="#1D4ED8"/>
-
-  <!-- Vivid Action Buttons (Right) -->
-  <circle cx="88" cy="66" r="7" fill="#EF4444"/>
-  <circle cx="76" cy="79" r="7" fill="#10B981"/>
+  <g filter="url(#gs-sticker-halo)">
+    <!-- Iconic Mega Drive 3-button curved boomerang pad -->
+    <path d="M64 34 C82 34 106 38 112 58 C117 75 111 97 96 99 C86 100 81 88 73 85 C68 83 60 83 55 85 C47 88 42 100 32 99 C17 97 11 75 16 58 C22 38 46 34 64 34 Z"
+      fill="#C7D2FE" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+    <!-- Subtle cream top accent arc -->
+    <path d="M44 43 Q64 39 84 43" stroke="#FFFBF5" stroke-width="4.5" stroke-linecap="round"/>
+    <!-- Classic circular 8-way Mega Drive D-pad -->
+    <circle cx="38" cy="65" r="14" fill="#FFFBF5" stroke="#4A355E" stroke-width="4"/>
+    <path d="M35 56 H41 V62 H47 V68 H41 V74 H35 V68 H29 V62 H35 V56 Z" fill="#FDBA74" stroke="#4A355E" stroke-width="2.6" stroke-linejoin="round"/>
+    <!-- Curved Start button pill -->
+    <rect x="57" y="54" width="14" height="6.5" rx="3.25" fill="#FFFBF5" stroke="#4A355E" stroke-width="3"/>
+    <!-- Iconic slanted A / B / C buttons -->
+    <circle cx="77" cy="73" r="6.2" fill="#FDA4AF" stroke="#4A355E" stroke-width="3.4"/>
+    <circle cx="89" cy="65" r="6.2" fill="#FEF08A" stroke="#4A355E" stroke-width="3.4"/>
+    <circle cx="101" cy="57" r="6.2" fill="#86EFAC" stroke="#4A355E" stroke-width="3.4"/>
+  </g>
 </svg>
