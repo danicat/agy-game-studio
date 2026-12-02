@@ -23,7 +23,7 @@ function svg(body: string, cls = 'ui-icon'): string {
 }
 
 /**
- * Brand logo matching assets/logo.svg (MD-1 Mega Drive 3-button pastel pad with vinyl sticker rim).
+ * Brand logo matching assets/logo.svg (Cat-Verse =^.^= Cream Top-Left family stamp + MD-1 Mega Drive pastel pad).
  * Uses parameterized filter IDs so multiple instances on the page never collide.
  */
 export function renderBrandLogoSvg(size = 20, idSuffix = 'hdr'): string {
@@ -31,7 +31,7 @@ export function renderBrandLogoSvg(size = 20, idSuffix = 'hdr'): string {
   return `<svg class="brand-logo-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="${size}" height="${size}" fill="none" aria-hidden="true">
   <defs>
     <filter id="${haloId}" x="-15%" y="-15%" width="130%" height="130%">
-      <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="expanded"/>
+      <feMorphology in="SourceAlpha" operator="dilate" radius="4" result="expanded"/>
       <feFlood flood-color="#FFFBF5" result="haloColor"/>
       <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
       <feMerge>
@@ -41,14 +41,28 @@ export function renderBrandLogoSvg(size = 20, idSuffix = 'hdr'): string {
     </filter>
   </defs>
   <g filter="url(#${haloId})">
-    <path d="M64 34 C82 34 106 38 112 58 C117 75 111 97 96 99 C86 100 81 88 73 85 C68 83 60 83 55 85 C47 88 42 100 32 99 C17 97 11 75 16 58 C22 38 46 34 64 34 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
-    <path d="M44 43 Q64 39 84 43" stroke="#FFFBF5" stroke-width="4.5" stroke-linecap="round"/>
-    <circle cx="38" cy="65" r="14" fill="#FFFBF5" stroke="#4A355E" stroke-width="4"/>
-    <path d="M35 56 H41 V62 H47 V68 H41 V74 H35 V68 H29 V62 H35 V56 Z" fill="#FDBA74" stroke="#4A355E" stroke-width="2.6" stroke-linejoin="round"/>
-    <rect x="57" y="54" width="14" height="6.5" rx="3.25" fill="#FFFBF5" stroke="#4A355E" stroke-width="3"/>
-    <circle cx="77" cy="73" r="6.2" fill="#FDA4AF" stroke="#4A355E" stroke-width="3.4"/>
-    <circle cx="89" cy="65" r="6.2" fill="#FEF08A" stroke="#4A355E" stroke-width="3.4"/>
-    <circle cx="101" cy="57" r="6.2" fill="#86EFAC" stroke="#4A355E" stroke-width="3.4"/>
+    <g transform="translate(4, 10) scale(0.95)">
+      <path d="M64 34 C82 34 106 38 112 58 C117 75 111 97 96 99 C86 100 81 88 73 85 C68 83 60 83 55 85 C47 88 42 100 32 99 C17 97 11 75 16 58 C22 38 46 34 64 34 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+      <path d="M44 43 Q64 39 84 43" stroke="#FFFBF5" stroke-width="4.5" stroke-linecap="round"/>
+      <circle cx="38" cy="65" r="14" fill="#FFFBF5" stroke="#4A355E" stroke-width="4"/>
+      <path d="M35 56 H41 V62 H47 V68 H41 V74 H35 V68 H29 V62 H35 V56 Z" fill="#FDBA74" stroke="#4A355E" stroke-width="2.6" stroke-linejoin="round"/>
+      <rect x="57" y="54" width="14" height="6.5" rx="3.25" fill="#FFFBF5" stroke="#4A355E" stroke-width="3"/>
+      <circle cx="77" cy="73" r="6.2" fill="#FDA4AF" stroke="#4A355E" stroke-width="3.4"/>
+      <circle cx="89" cy="65" r="6.2" fill="#FEF08A" stroke="#4A355E" stroke-width="3.4"/>
+      <circle cx="101" cy="57" r="6.2" fill="#86EFAC" stroke="#4A355E" stroke-width="3.4"/>
+    </g>
+    <g transform="translate(9, 7) scale(0.9)">
+      <path d="M6 19 L3 3 L17 11 C21 10 27 10 31 11 L45 3 L42 19 C45 22 46 26 46 30 C46 39 37 45 24 45 C11 45 2 39 2 30 C2 26 3 22 6 19 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+      <path d="M9 16 L8 9 L15 13 Z" fill="#FDA4AF"/>
+      <path d="M39 16 L40 9 L33 13 Z" fill="#FDA4AF"/>
+      <path d="M12.5 29 L16.5 24 L20.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M27.5 29 L31.5 24 L35.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="24" cy="32.5" r="2.3" fill="#FDA4AF"/>
+      <line x1="-2" y1="27" x2="6" y2="28" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="-2" y1="33" x2="6" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="28" x2="50" y2="27" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="33" x2="50" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+    </g>
   </g>
 </svg>`;
 }
