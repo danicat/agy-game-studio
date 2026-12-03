@@ -11,7 +11,7 @@ metadata:
   category: game-dev
   tags: "sprites, animation, pixel-art, tilesets, aseprite, sdf"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.0"
+  version: "0.6.1"
 ---
 
 # 2D sprite design, normalization, and frame animation

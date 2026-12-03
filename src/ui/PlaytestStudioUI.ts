@@ -1829,6 +1829,8 @@ export class PlaytestStudioUI {
       }
       this.updateHeaderInputsUI();
       this.showActiveGameStage();
+      this.h264Scrubber.cancel();
+      this.annotator.resetHistory();
       await this.runner.launchBuild(result.buildId, result.runnerUrl);
 
       const pauseBtn = this.headerEl.querySelector('#btn-pause-toggle') as HTMLButtonElement | null;
@@ -1877,6 +1879,8 @@ export class PlaytestStudioUI {
         pauseBtn.setAttribute('aria-label', 'Pause and Open DVR (F8)');
       }
 
+      this.h264Scrubber.cancel();
+      this.annotator.resetHistory();
       this.annotationBarEl.classList.add('hidden');
       this.annotationStageEl.classList.add('hidden');
       this.runner.focus();
@@ -2207,10 +2211,7 @@ export class PlaytestStudioUI {
       this.activeDvrIndex = Math.max(0, this.getDvrTotalFrames() - 1);
       this.updateDvrScrubberUI();
 
-      if (
-        !this.annotator.hasFrozenFrame() ||
-        (forceSync && this.annotator.getShapes().length === 0)
-      ) {
+      if (!this.annotator.hasFrozenFrame() || forceSync) {
         const liveCanvas = this.runner.getFrozenCanvas();
         if (liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
           this.annotator.loadBaseFromCanvas(liveCanvas);

@@ -12,7 +12,7 @@ metadata:
   category: game-dev
   tags: "gdd, mechanics, gamedev, 2d, prototyping"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.0"
+  version: "0.6.1"
 ---
 
 # Game design and interactive GDD co-creation

@@ -11,7 +11,7 @@ metadata:
   category: game-dev
   tags: "games, ebitengine, go, 2d, wasm, game-studio"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.0"
+  version: "0.6.1"
 ---
 
 # Vibe game developer: 2D Go game workflow router

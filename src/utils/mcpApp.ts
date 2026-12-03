@@ -348,7 +348,7 @@ export async function connectMcpApp(
   }
 
   const app = new App(
-    { name: 'Game Studio', version: '0.6.0' },
+    { name: 'Game Studio', version: '0.6.1' },
     { availableDisplayModes: ['inline', 'fullscreen'] },
     { autoResize: true, strict: true }
   );

@@ -13,7 +13,7 @@ metadata:
   category: media
   tags: "image-generation, image-editing, sprites, generative-ai, vertex-ai, gemini-api"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.0"
+  version: "0.6.1"
 ---
 
 # Nano Banana image generation (`image_generate`)

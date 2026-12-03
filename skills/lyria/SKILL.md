@@ -11,7 +11,7 @@ metadata:
   category: media
   tags: "music, audio, soundtrack, generative-ai, vertex-ai, gemini-api"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.0"
+  version: "0.6.1"
 ---
 
 # Lyria music generation (`music_generate`)

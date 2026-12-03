@@ -37,7 +37,7 @@ const (
 	playtestCapturePattern = "playtest://captures/{captureId}/{filename}"
 )
 
-var version = "0.6.0"
+var version = "0.6.1"
 
 // SoundPresetsInput accepts no required arguments.
 type SoundPresetsInput struct{}
