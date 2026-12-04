@@ -20,10 +20,14 @@ import { defineConfig } from 'vite';
 import { viteSingleFile } from 'vite-plugin-singlefile';
 
 const assetsDir = path.resolve(process.cwd(), 'mcp/playtest/assets');
+const pluginMeta = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'plugin.json'), 'utf-8'));
 
 export default defineConfig({
   root: '.',
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(pluginMeta.version || '0.0.0-dev'),
+  },
   build: {
     outDir: 'mcp/playtest/assets',
     emptyOutDir: true,

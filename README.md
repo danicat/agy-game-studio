@@ -4,7 +4,7 @@
 
 # Game Studio (`agy-game-studio`)
 
-**Game Studio** (`v0.7.0`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 4 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
+**Game Studio** is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 4 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
 
 ![Game Studio running Neon Bastion at 60 FPS](assets/playtest-studio-live.png)
 
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/danicat/agy-game-studio/main/script
 To pin a version or custom folder:
 
 ```bash
-./scripts/install.sh --version v0.7.0 --dir ~/.gemini/config/plugins/agy-game-studio
+./scripts/install.sh --version latest --dir ~/.gemini/config/plugins/agy-game-studio
 ```
 
 ### Windows

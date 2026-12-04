@@ -109,8 +109,8 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 	ctx := context.Background()
 	session, _ := connectInMemoryMCP(t)
 
-	if initRes := session.InitializeResult(); initRes == nil || initRes.ServerInfo == nil || initRes.ServerInfo.Version != "0.7.0" {
-		t.Fatalf("expected server version 0.7.0, got %+v", initRes)
+	if initRes := session.InitializeResult(); initRes == nil || initRes.ServerInfo == nil || initRes.ServerInfo.Version != version || version == "" {
+		t.Fatalf("expected server version %q, got %+v", version, initRes)
 	}
 	if initRes := session.InitializeResult(); initRes.Capabilities == nil || initRes.Capabilities.Resources == nil {
 		t.Fatalf("expected server Resources capability to be advertised, got %+v", initRes.Capabilities)

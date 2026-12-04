@@ -26,6 +26,8 @@ import {
   type McpUiMessageRequest,
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 
+declare const __APP_VERSION__: string | undefined;
+
 export type RequestOptions = NonNullable<Parameters<App['callServerTool']>[1]>;
 export type DownloadableResource = McpUiDownloadFileRequest['params']['contents'][number];
 export type ResourceLink = Extract<DownloadableResource, { type: 'resource_link' }>;
@@ -347,8 +349,10 @@ export async function connectMcpApp(
     return currentCapabilities;
   }
 
+  const appVersion =
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0-dev';
   const app = new App(
-    { name: 'Game Studio', version: '0.7.0' },
+    { name: 'Game Studio', version: appVersion },
     { availableDisplayModes: ['inline', 'fullscreen'] },
     { autoResize: true, strict: true }
   );
