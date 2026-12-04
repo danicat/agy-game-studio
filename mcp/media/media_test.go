@@ -18,9 +18,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -50,6 +52,30 @@ func clearAuthEnv(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "nonexistent_adc.json"))
+}
+
+func makeValidWAV(t *testing.T, sampleRate uint32, channels, bitsPerSample uint16, dataBytes int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	blockAlign := channels * (bitsPerSample / 8)
+	byteRate := sampleRate * uint32(blockAlign)
+	riffSize := uint32(36 + dataBytes)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, riffSize)
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(&buf, binary.LittleEndian, channels)
+	_ = binary.Write(&buf, binary.LittleEndian, sampleRate)
+	_ = binary.Write(&buf, binary.LittleEndian, byteRate)
+	_ = binary.Write(&buf, binary.LittleEndian, blockAlign)
+	_ = binary.Write(&buf, binary.LittleEndian, bitsPerSample)
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataBytes))
+	buf.Write(make([]byte, dataBytes))
+	return buf.Bytes()
 }
 
 func makeTestPNG(t *testing.T, w, h int) []byte {
@@ -280,8 +306,11 @@ func TestMusicModelResolutionAndFormatValidation(t *testing.T) {
 	if cfg, err := validateMusicOptions(MusicOptions{Prompt: "boss theme", OutPath: "boss.wav"}); err != nil || cfg.audioFormat != "wav" {
 		t.Fatalf("expected inferred wav for lyria-3.5, got cfg=%+v err=%v", cfg, err)
 	}
-	if cfg, err := validateMusicOptions(MusicOptions{Prompt: "boss theme", OutPath: "boss.ogg"}); err != nil || cfg.audioFormat != "mp3" {
-		t.Fatalf("expected inferred mp3 for .ogg, got cfg=%+v err=%v", cfg, err)
+	if cfg, err := validateMusicOptions(MusicOptions{Prompt: "boss theme", OutPath: "boss.mp3"}); err != nil || cfg.audioFormat != "mp3" {
+		t.Fatalf("expected inferred mp3 for .mp3, got cfg=%+v err=%v", cfg, err)
+	}
+	if _, err := validateMusicOptions(MusicOptions{Prompt: "boss theme", OutPath: "boss.ogg"}); err == nil {
+		t.Fatalf("expected unsupported extension .ogg to fail")
 	}
 
 	badCases := []struct {
@@ -291,8 +320,8 @@ func TestMusicModelResolutionAndFormatValidation(t *testing.T) {
 	}{
 		{"missing prompt", MusicOptions{OutPath: "a.mp3"}, "prompt is required"},
 		{"missing outPath", MusicOptions{Prompt: "synthwave"}, "outPath is required"},
-		{"wav filename with mp3 format", MusicOptions{Prompt: "a", OutPath: "a.wav", Format: "mp3"}, "ends with '.wav'"},
-		{"mp3 filename with wav format", MusicOptions{Prompt: "a", OutPath: "a.mp3", Format: "wav"}, "ends with '.mp3'"},
+		{"wav filename with mp3 format", MusicOptions{Prompt: "a", OutPath: "a.wav", Format: "mp3"}, "must end with '.mp3'"},
+		{"mp3 filename with wav format", MusicOptions{Prompt: "a", OutPath: "a.mp3", Format: "wav"}, "must end with '.wav'"},
 		{"wav on clip", MusicOptions{Prompt: "a", OutPath: "a.wav", Model: "lyria-3-clip"}, "lyria-3.5"},
 		{"wav on pro", MusicOptions{Prompt: "a", OutPath: "a.wav", Model: "lyria-3-pro"}, "lyria-3.5"},
 		{"wav on models apiMode", MusicOptions{Prompt: "a", OutPath: "a.wav", APIMode: "models"}, "interactions"},
@@ -331,10 +360,26 @@ func TestFailFastClientAuth(t *testing.T) {
 
 	// 2. Enterprise requested without ADC credentials file.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing_adc.json"))
-	_, err = NewClient(ctx, AuthOptions{Enterprise: true, Project: "demo-proj"})
+	_, err = NewClient(ctx, AuthOptions{Enterprise: true})
 	if err == nil || !strings.Contains(err.Error(), "Application Default Credentials") {
 		t.Fatalf("expected ADC error, got %v", err)
 	}
+
+	// 2b. GUI launch auto-enables Enterprise when gcloud ADC has a quota_project_id
+	// even without GOOGLE_GENAI_USE_ENTERPRISE or GOOGLE_CLOUD_PROJECT in env.
+	autoADCPath := filepath.Join(t.TempDir(), "auto_adc.json")
+	if writeErr := os.WriteFile(autoADCPath, []byte(`{"client_id":"c","client_secret":"s","refresh_token":"r","type":"authorized_user","quota_project_id":"auto-detected-proj"}`), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", autoADCPath)
+	autoClient, err := NewClient(ctx, AuthOptions{})
+	if err != nil {
+		t.Fatalf("expected auto-detected ADC enterprise client, got %v", err)
+	}
+	if cfg := autoClient.ClientConfig(); cfg.Project != "auto-detected-proj" || cfg.Backend != genai.BackendVertexAI {
+		t.Fatalf("unexpected auto-detected ClientConfig: %+v", cfg)
+	}
+	clearAuthEnv(t)
 
 	// 3. Enterprise requested via env with GEMINI_API_KEY also set, but missing project.
 	adcPath := filepath.Join(t.TempDir(), "adc.json")
@@ -466,6 +511,7 @@ func TestGenerateImageInteractionsAndModelsRoundTrip(t *testing.T) {
 	rep1, err := GenerateImage(ctx, ImageOptions{
 		Prompt:        "Hero sprite",
 		Model:         "nano-banana-2",
+		APIMode:       "interactions",
 		Resolution:    "512",
 		AspectRatio:   "4:1",
 		ThinkingLevel: "high",
@@ -497,7 +543,6 @@ func TestGenerateImageInteractionsAndModelsRoundTrip(t *testing.T) {
 	rep2, err := GenerateImage(ctx, ImageOptions{
 		Prompt:        "Hero portrait",
 		Model:         "nano-banana-2.1",
-		APIMode:       "models",
 		ThinkingLevel: "medium",
 		Search:        true,
 		OutPath:       outModels,
@@ -524,7 +569,7 @@ func TestGenerateMusicInteractionsAndModelsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fakeWav := []byte("RIFF\x24\x00\x00\x00WAVEfmt ")
+	fakeWav := makeValidWAV(t, 44100, 2, 16, 16)
 	fakeMP3 := []byte("ID3\x03\x00\x00\x00\x00\x00\x00")
 	var lastReq map[string]any
 
@@ -603,6 +648,9 @@ func TestGenerateMusicInteractionsAndModelsRoundTrip(t *testing.T) {
 	if rf["type"] != "audio" || rf["mime_type"] != "audio/wav" {
 		t.Fatalf("expected audio/wav response_format, got %+v", rf)
 	}
+	if storeVal, ok := lastReq["store"].(bool); !ok || storeVal {
+		t.Fatalf("expected store=false on music interactions request, got %#v", lastReq["store"])
+	}
 	if rep1.Format != "wav" || rep1.MIMEType != "audio/wav" || rep1.BytesWritten != len(fakeWav) || rep1.OutLyricsPath != outLyrics {
 		t.Fatalf("unexpected music report: %+v", rep1)
 	}
@@ -648,6 +696,91 @@ func TestGenerateMediaWrapsAPIError(t *testing.T) {
 		OutPath: filepath.Join(t.TempDir(), "out.png"),
 	})
 	if err == nil || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
-		t.Fatalf("expected wrapped API error with auth guidance, got %v", err)
+		t.Fatalf("expected wrapped 401 API error with auth guidance, got %v", err)
+	}
+
+	// HTTP 429 rate limit must NOT append auth setup instructions.
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"resource_exhausted","message":"quota exceeded"}}`))
+	}))
+	defer srv429.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv429.URL)
+	_, err = GenerateImage(ctx, ImageOptions{
+		Prompt:  "test",
+		OutPath: filepath.Join(t.TempDir(), "out429.png"),
+	})
+	if err == nil || strings.Contains(err.Error(), "GEMINI_API_KEY") {
+		t.Fatalf("expected 429 error without auth remediation hint, got %v", err)
+	}
+}
+
+func TestGenerateImageTranscodesJPEGToPNG(t *testing.T) {
+	ctx := context.Background()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(2, 2, color.RGBA{R: 200, G: 50, B: 20, A: 255})
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "inter-jpg",
+			"status": "completed",
+			"steps": []any{
+				map[string]any{
+					"type": "model_output",
+					"content": []any{
+						map[string]any{
+							"type":      "image",
+							"data":      base64.StdEncoding.EncodeToString(jpgBuf.Bytes()),
+							"mime_type": "image/jpeg",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	clearAuthEnv(t)
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+
+	outPNG := filepath.Join(t.TempDir(), "transcoded.png")
+	rep, err := GenerateImage(ctx, ImageOptions{
+		Prompt:  "hero",
+		APIMode: "interactions",
+		OutPath: outPNG,
+	})
+	if err != nil {
+		t.Fatalf("GenerateImage failed: %v", err)
+	}
+	if rep.MIMEType != "image/png" {
+		t.Fatalf("expected transcoded image/png MIME, got %q", rep.MIMEType)
+	}
+	raw, err := os.ReadFile(outPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatalf("expected real PNG header on disk, got %x", raw[:8])
+	}
+}
+
+func TestVerifyWAVFormat(t *testing.T) {
+	if err := verifyWAVFormat(makeValidWAV(t, 44100, 2, 16, 16)); err != nil {
+		t.Fatalf("expected valid WAV to pass: %v", err)
+	}
+	if err := verifyWAVFormat(makeValidWAV(t, 48000, 2, 16, 16)); err == nil {
+		t.Fatal("expected 48kHz WAV to fail")
+	}
+	if err := verifyWAVFormat(makeValidWAV(t, 44100, 2, 16, 14)); err == nil {
+		t.Fatal("expected non-4-byte aligned WAV to fail")
+	}
+	if err := verifyWAVFormat([]byte("not a wav")); err == nil {
+		t.Fatal("expected garbage bytes to fail")
 	}
 }

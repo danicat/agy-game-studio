@@ -32,6 +32,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
+	xdraw "golang.org/x/image/draw"
 )
 
 const (
@@ -292,6 +295,9 @@ func ImportAseprite(path string) (*CompiledSprite, error) {
 	fh := int(binary.LittleEndian.Uint16(data[10:12]))
 	if frameCount <= 0 || fw <= 0 || fh <= 0 {
 		return nil, fmt.Errorf("invalid ASE dimensions: %d frames, %dx%d", frameCount, fw, fh)
+	}
+	if fw > maxSpriteImageDim || fh > maxSpriteImageDim || int64(fw)*int64(fh)*int64(frameCount) > maxSpriteImagePixels {
+		return nil, fmt.Errorf("ASE dimensions %dx%d (%d frames) exceed maximum allowed pixel budget", fw, fh, frameCount)
 	}
 
 	frames := make([]*image.RGBA, frameCount)
@@ -640,6 +646,35 @@ func ExportPreviewPNG(previewPath string, scale int, cs *CompiledSprite) error {
 		}
 	}
 
+	// Render red foot baseline and center anchor crosshair onto each cell for visual QA.
+	guideRed := color.RGBA{R: 235, G: 64, B: 52, A: 255}
+	baseYInCell := cs.FrameH - 2
+	if baseYInCell < 0 {
+		baseYInCell = 0
+	}
+	centerXInCell := cs.FrameW / 2
+	for r := 0; r < cs.SheetRows; r++ {
+		for c := 0; c < cs.SheetCols; c++ {
+			cellX0 := c * cs.FrameW * scale
+			cellY0 := r * cs.FrameH * scale
+			lineY := cellY0 + baseYInCell*scale
+			crossX := cellX0 + centerXInCell*scale
+			if lineY >= 0 && lineY < outH {
+				for x := cellX0; x < cellX0+cs.FrameW*scale && x < outW; x++ {
+					if (x-cellX0)%2 == 0 {
+						out.SetRGBA(x, lineY, guideRed)
+					}
+				}
+			}
+			for dy := -3 * scale; dy <= 3*scale; dy++ {
+				py := lineY + dy
+				if py >= cellY0 && py < cellY0+cs.FrameH*scale && py >= 0 && py < outH && crossX >= 0 && crossX < outW {
+					out.SetRGBA(crossX, py, guideRed)
+				}
+			}
+		}
+	}
+
 	if dir := filepath.Dir(previewPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("create preview PNG directory %q: %w", dir, err)
@@ -676,7 +711,10 @@ func ExportTagGIFs(gifDir, prefix string, scale int, cs *CompiledSprite) ([]stri
 		return nil, fmt.Errorf("create GIF directory %q: %w", gifDir, err)
 	}
 
-	cleanPrefix := strings.TrimSpace(prefix)
+	cleanPrefix, err := pathjail.SafeFilenamePrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
 	if cleanPrefix == "" {
 		cleanPrefix = "sprite"
 	}
@@ -954,6 +992,15 @@ func ExportPNGSheet(pngPath, jsonPath string, cs *CompiledSprite) error {
 				Duration:         dur,
 			})
 		}
+		jsonTags := make([]CompiledTag, len(cs.Tags))
+		for i, t := range cs.Tags {
+			dir := strings.ToLower(strings.TrimSpace(t.Loop))
+			if dir == "" || dir == "loop" || dir == "once" {
+				dir = "forward"
+			}
+			t.Loop = dir
+			jsonTags[i] = t
+		}
 		b := cs.SheetRGBA.Bounds()
 		manifest := AsepriteSheetJSON{
 			Frames: entries,
@@ -968,7 +1015,7 @@ func ExportPNGSheet(pngPath, jsonPath string, cs *CompiledSprite) error {
 				Cols:        cs.SheetCols,
 				Rows:        cs.SheetRows,
 				Scale:       "1",
-				FrameTags:   cs.Tags,
+				FrameTags:   jsonTags,
 			},
 		}
 		jb, err := json.MarshalIndent(manifest, "", "  ")
@@ -990,11 +1037,23 @@ type NormalizeOptions struct {
 	GridCols        int           // Optional explicit grid columns per source image (0 = w / FrameWidth)
 	GridRows        int           // Optional explicit grid rows per source image (0 = h / FrameHeight)
 	ColorTolerance  uint8         // RGB Manhattan tolerance for background key removal (default 18)
-	AutoCenterX     bool          // Horizontally center each frame's opaque bounding box
+	ChromaKey       string        // Optional explicit chroma-key hex color (e.g. "#00FF00", "#FF00FF")
+	PixelArt        bool          // Use contrast-preserving (eye-preserving) pixel-art downsampling
+	AutoCenterX     bool          // Horizontally anchor each frame to core torso mass
 	GroundBottom    bool          // Align bottom of each frame's opaque bounding box to (FrameHeight - BottomPadding)
-	BottomPadding   int           // Pixels from bottom when GroundBottom is true (default 1)
+	BottomPadding   int           // Pixels from bottom when GroundBottom is true (default 2)
 	DefaultDuration int           // Frame duration in ms (default 100)
 	Tags            []CompiledTag // Optional explicit animation tags
+}
+
+// NormalizeStripSource pairs one source image with its own grid dimensions and optional animation tag.
+type NormalizeStripSource struct {
+	Image      image.Image
+	Cols       int
+	Rows       int
+	Tag        string
+	DurationMs int
+	Loop       string
 }
 
 func colorDistManhattan(a, b color.RGBA) int {
@@ -1179,7 +1238,7 @@ func NormalizeMultiSpriteSheets(srcs []image.Image, opts NormalizeOptions) (*Com
 		}
 
 		rgba := toPremultipliedRGBA(src)
-		stripHighResChromaKey(rgba, cols, rows, tol)
+		stripHighResChromaKey(rgba, cols, rows, tol, opts.ChromaKey)
 
 		rowBounds := findOptimalGridSplits(rgba, rows, true)
 		colBoundsByRow := make([][]int, rows)
@@ -1202,6 +1261,10 @@ func NormalizeMultiSpriteSheets(srcs []image.Image, opts NormalizeOptions) (*Com
 
 				fMinX, fMinY, fMaxX, fMaxY, bMinX, bMinY, bMaxX, bMaxY, ok := findMainBodyAndFullBBox(cellImg)
 				if !ok {
+					if len(opts.Tags) > 0 {
+						// Preserve explicit tag frame indices when caller supplied explicit Tags
+						rawCells = append(rawCells, extractedCell{img: cellImg})
+					}
 					continue
 				}
 				bw := bMaxX - bMinX + 1
@@ -1240,22 +1303,192 @@ func NormalizeMultiSpriteSheets(srcs []image.Image, opts NormalizeOptions) (*Com
 	scaleX := availW / float64(maxBodyW)
 	scaleY := availH / float64(maxBodyH)
 	uniformScale := math.Min(scaleX, scaleY)
-	// When the target resolution is large enough to hold the native HD sprites (>= 128px and uniformScale >= 0.92),
-	// lock uniformScale to 1.0 so native 2D HD line-art is copied 1:1 without resampling blur.
-	if opts.FrameWidth >= 128 && opts.FrameHeight >= 128 && uniformScale >= 0.92 && uniformScale <= 1.25 {
-		uniformScale = 1.0
+	// Never upscale 2D HD sprites above 1.0 (avoid blurry box magnification).
+	if opts.FrameWidth >= 128 && opts.FrameHeight >= 128 && !opts.PixelArt {
+		if uniformScale >= 0.92 {
+			uniformScale = 1.0
+		}
 	}
 
 	var frames []*image.RGBA
 	var durations []int
-	for idx, rc := range rawCells {
+	for _, rc := range rawCells {
+		if rc.fullMaxX < rc.fullMinX || (rc.fullMaxX == 0 && rc.fullMinX == 0 && rc.bodyMaxX == 0 && rc.bodyMinX == 0 && rc.img.RGBAAt(0, 0).A == 0) {
+			frames = append(frames, image.NewRGBA(image.Rect(0, 0, opts.FrameWidth, opts.FrameHeight)))
+			durations = append(durations, dur)
+			continue
+		}
 		frame := resampleCellToFrame(rc.img, rc.fullMinX, rc.fullMinY, rc.fullMaxX, rc.fullMaxY,
 			rc.bodyMinX, rc.bodyMinY, rc.bodyMaxX, rc.bodyMaxY,
-			uniformScale, opts.FrameWidth, opts.FrameHeight, opts.AutoCenterX, opts.GroundBottom, pad, idx, opts.Tags)
+			uniformScale, opts.FrameWidth, opts.FrameHeight, opts.AutoCenterX, opts.GroundBottom, pad, opts.PixelArt)
 		frames = append(frames, frame)
 		durations = append(durations, dur)
 	}
 
+	return packNormalizedSprite(title, opts, frames, durations), nil
+}
+
+// NormalizeStripSheets stitches heterogeneous per-action strips (each with its own cols, rows, and optional tag)
+// into one Master Atlas sharing a single uniform scale and torso/foot anchor.
+func NormalizeStripSheets(strips []NormalizeStripSource, opts NormalizeOptions) (*CompiledSprite, error) {
+	if len(strips) == 0 {
+		return nil, fmt.Errorf("normalize strip sheets: at least one input strip is required")
+	}
+	dur := opts.DefaultDuration
+	if dur <= 0 {
+		dur = 100
+	}
+	title := strings.TrimSpace(opts.Title)
+	if title == "" {
+		title = "Normalized Sprite"
+	}
+	tol := int(opts.ColorTolerance)
+	if tol <= 0 {
+		tol = 18
+	}
+
+	// Infer native HD frame dimensions from the first strip when omitted.
+	if opts.FrameWidth <= 0 || opts.FrameHeight <= 0 {
+		s0 := strips[0]
+		b0 := s0.Image.Bounds()
+		c0, r0 := maxInt(1, s0.Cols), maxInt(1, s0.Rows)
+		if opts.FrameWidth <= 0 {
+			opts.FrameWidth = maxInt(1, b0.Dx()/c0)
+		}
+		if opts.FrameHeight <= 0 {
+			opts.FrameHeight = maxInt(1, b0.Dy()/r0)
+		}
+	}
+
+	type extractedCell struct {
+		img                *image.RGBA
+		fullMinX, fullMinY int
+		fullMaxX, fullMaxY int
+		bodyMinX, bodyMinY int
+		bodyMaxX, bodyMaxY int
+		durMs              int
+	}
+	var rawCells []extractedCell
+	var autoTags []CompiledTag
+	maxBodyW := 1
+	maxBodyH := 1
+
+	for idx, strip := range strips {
+		if strip.Image == nil {
+			return nil, fmt.Errorf("normalize strip %d: image is nil", idx)
+		}
+		b := strip.Image.Bounds()
+		w, h := b.Dx(), b.Dy()
+		cols := strip.Cols
+		rows := strip.Rows
+		if cols <= 0 {
+			cols = 1
+		}
+		if rows <= 0 {
+			rows = 1
+		}
+		if w < cols || h < rows {
+			return nil, fmt.Errorf("normalize strip %d: image size %dx%d too small for %dx%d grid", idx, w, h, cols, rows)
+		}
+
+		rgba := toPremultipliedRGBA(strip.Image)
+		stripHighResChromaKey(rgba, cols, rows, tol, opts.ChromaKey)
+
+		stripDur := strip.DurationMs
+		if stripDur <= 0 {
+			stripDur = dur
+		}
+		startFrame := len(rawCells)
+
+		rowBounds := findOptimalGridSplits(rgba, rows, true)
+		for r := 0; r < rows; r++ {
+			colBounds := findOptimalColSplitsInRow(rgba, rowBounds[r], rowBounds[r+1], cols)
+			for c := 0; c < cols; c++ {
+				x0, x1 := colBounds[c], colBounds[c+1]
+				localRowBounds := findOptimalRowSplitsInCol(rgba, x0, x1, rows)
+				y0, y1 := localRowBounds[r], localRowBounds[r+1]
+				cw, ch := x1-x0, y1-y0
+				if cw <= 0 || ch <= 0 {
+					continue
+				}
+				cellImg := image.NewRGBA(image.Rect(0, 0, cw, ch))
+				draw.Draw(cellImg, cellImg.Bounds(), rgba, image.Point{X: x0, Y: y0}, draw.Src)
+
+				fMinX, fMinY, fMaxX, fMaxY, bMinX, bMinY, bMaxX, bMaxY, ok := findMainBodyAndFullBBox(cellImg)
+				if !ok {
+					continue
+				}
+				bw := bMaxX - bMinX + 1
+				bh := bMaxY - bMinY + 1
+				if bw > maxBodyW {
+					maxBodyW = bw
+				}
+				if bh > maxBodyH {
+					maxBodyH = bh
+				}
+				rawCells = append(rawCells, extractedCell{
+					img:      cellImg,
+					fullMinX: fMinX, fullMinY: fMinY, fullMaxX: fMaxX, fullMaxY: fMaxY,
+					bodyMinX: bMinX, bodyMinY: bMinY, bodyMaxX: bMaxX, bodyMaxY: bMaxY,
+					durMs: stripDur,
+				})
+			}
+		}
+
+		endFrame := len(rawCells) - 1
+		tagName := strings.TrimSpace(strip.Tag)
+		if tagName != "" && endFrame >= startFrame {
+			loopMode := strings.ToLower(strings.TrimSpace(strip.Loop))
+			if loopMode == "" {
+				loopMode = "forward"
+			}
+			autoTags = append(autoTags, CompiledTag{
+				Name:       tagName,
+				FromFrame:  startFrame,
+				ToFrame:    endFrame,
+				Frames:     endFrame - startFrame + 1,
+				DurationMs: stripDur,
+				Loop:       loopMode,
+			})
+		}
+	}
+
+	if len(rawCells) == 0 {
+		return nil, fmt.Errorf("normalize strip sheets: all grid cells are empty after chroma-key removal")
+	}
+
+	pad := opts.BottomPadding
+	if pad <= 0 {
+		pad = 2
+	}
+	availW := float64(opts.FrameWidth - pad*2)
+	availH := float64(opts.FrameHeight - pad*2)
+	if availW < 4 {
+		availW = float64(opts.FrameWidth)
+	}
+	if availH < 4 {
+		availH = float64(opts.FrameHeight)
+	}
+	uniformScale := math.Min(availW/float64(maxBodyW), availH/float64(maxBodyH))
+	if opts.FrameWidth >= 128 && opts.FrameHeight >= 128 && !opts.PixelArt {
+		if uniformScale >= 0.92 {
+			uniformScale = 1.0
+		}
+	}
+
+	frames := make([]*image.RGBA, 0, len(rawCells))
+	durations := make([]int, 0, len(rawCells))
+	for _, rc := range rawCells {
+		frame := resampleCellToFrame(rc.img, rc.fullMinX, rc.fullMinY, rc.fullMaxX, rc.fullMaxY,
+			rc.bodyMinX, rc.bodyMinY, rc.bodyMaxX, rc.bodyMaxY,
+			uniformScale, opts.FrameWidth, opts.FrameHeight, opts.AutoCenterX, opts.GroundBottom, pad, opts.PixelArt)
+		frames = append(frames, frame)
+		durations = append(durations, rc.durMs)
+	}
+
+	if len(opts.Tags) == 0 && len(autoTags) > 0 {
+		opts.Tags = autoTags
+	}
 	return packNormalizedSprite(title, opts, frames, durations), nil
 }
 
@@ -1347,98 +1580,222 @@ func packNormalizedSprite(title string, opts NormalizeOptions, frames []*image.R
 	}
 }
 
-func stripHighResChromaKey(img *image.RGBA, cols, rows, tol int) {
+func parseHexColorRGBA(hexStr string) (color.RGBA, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(hexStr), "#")
+	if len(s) != 6 {
+		return color.RGBA{}, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return color.RGBA{}, false
+	}
+	return color.RGBA{
+		R: uint8((v >> 16) & 0xFF),
+		G: uint8((v >> 8) & 0xFF),
+		B: uint8(v & 0xFF),
+		A: 255,
+	}, true
+}
+
+// stripHighResChromaKey removes chroma-key backgrounds strictly via border-seeded BFS flood-fill,
+// keeping interior character details (such as green eyes or magenta gems) completely intact, and
+// applies smooth premultiplied-alpha edge unmixing strictly along the 1-2px exterior flood-fill boundary.
+func stripHighResChromaKey(img *image.RGBA, cols, rows, tol int, explicitKey string) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	cellW, cellH := w/cols, h/rows
-	bgKeys := detectBackgroundKeys(img, cellW, cellH)
+	if w <= 0 || h <= 0 {
+		return
+	}
+	cellW, cellH := maxInt(1, w/maxInt(1, cols)), maxInt(1, h/maxInt(1, rows))
 
+	var bgKeys []color.RGBA
+	if parsed, ok := parseHexColorRGBA(explicitKey); ok {
+		bgKeys = []color.RGBA{parsed}
+	} else {
+		bgKeys = detectBackgroundKeys(img, cellW, cellH)
+	}
+	if len(bgKeys) == 0 {
+		return
+	}
+
+	primaryKey := bgKeys[0]
 	isGreenKey := false
 	isMagentaKey := false
-	var primaryKey color.RGBA
-	if len(bgKeys) > 0 {
-		primaryKey = bgKeys[0]
-	}
+	isBlueKey := false
 	for _, k := range bgKeys {
 		if int(k.G) > 140 && int(k.G)-int(k.R) > 50 && int(k.G)-int(k.B) > 50 {
 			isGreenKey = true
 			primaryKey = k
-		}
-		if int(k.R) > 140 && int(k.B) > 140 && int(k.R)-int(k.G) > 50 {
+		} else if int(k.R) > 140 && int(k.B) > 140 && int(k.R)-int(k.G) > 50 {
 			isMagentaKey = true
+			primaryKey = k
+		} else if int(k.B) > 140 && int(k.B)-int(k.R) > 50 && int(k.B)-int(k.G) > 50 {
+			isBlueKey = true
 			primaryKey = k
 		}
 	}
 
 	effTol := max(tol, 36)
-
 	keyGreenExcess := float64(int(primaryKey.G) - maxInt(int(primaryKey.R), int(primaryKey.B)))
 	if keyGreenExcess < 120.0 {
 		keyGreenExcess = 220.0
 	}
 
+	isKeyPixel := func(c color.RGBA) bool {
+		if c.A == 0 {
+			return true
+		}
+		for _, k := range bgKeys {
+			if colorDistManhattan(c, k) <= effTol {
+				return true
+			}
+		}
+		if isGreenKey {
+			maxRB := maxInt(int(c.R), int(c.B))
+			gExcess := float64(int(c.G) - maxRB)
+			if int(c.G) > 85 && gExcess >= keyGreenExcess*0.52 {
+				return true
+			}
+		} else if isMagentaKey {
+			minRB := min(int(c.R), int(c.B))
+			if minRB > 95 && minRB-int(c.G) > 26 {
+				return true
+			}
+		} else if isBlueKey {
+			maxRG := maxInt(int(c.R), int(c.G))
+			if int(c.B) > 95 && int(c.B)-maxRG > 50 {
+				return true
+			}
+		}
+		return false
+	}
+
+	bgMask := make([]bool, w*h)
+	queue := make([]int, 0, (w+h)*2)
+	seed := func(x, y int) {
+		if x < 0 || x >= w || y < 0 || y >= h {
+			return
+		}
+		idx := y*w + x
+		if bgMask[idx] {
+			return
+		}
+		if isKeyPixel(img.RGBAAt(x, y)) {
+			bgMask[idx] = true
+			queue = append(queue, idx)
+		}
+	}
+
+	// Seed BFS from image exterior edges and every grid cell's border edges.
+	for x := range w {
+		seed(x, 0)
+		seed(x, h-1)
+	}
+	for y := range h {
+		seed(0, y)
+		seed(w-1, y)
+	}
+	for r := range maxInt(1, rows) {
+		yTop := r * cellH
+		yBot := minInt(h-1, (r+1)*cellH-1)
+		for x := range w {
+			seed(x, yTop)
+			seed(x, yBot)
+		}
+	}
+	for c := range maxInt(1, cols) {
+		xLeft := c * cellW
+		xRight := minInt(w-1, (c+1)*cellW-1)
+		for y := range h {
+			seed(xLeft, y)
+			seed(xRight, y)
+		}
+	}
+
+	// 4-connected BFS flood-fill for exterior background.
+	for head := 0; head < len(queue); head++ {
+		idx := queue[head]
+		x, y := idx%w, idx/w
+		img.SetRGBA(x, y, color.RGBA{0, 0, 0, 0})
+		if x > 0 {
+			seed(x-1, y)
+		}
+		if x+1 < w {
+			seed(x+1, y)
+		}
+		if y > 0 {
+			seed(x, y-1)
+		}
+		if y+1 < h {
+			seed(x, y+1)
+		}
+	}
+
+	// Apply smooth premultiplied-alpha edge unmixing strictly along the 1-2px exterior flood-fill boundary.
 	for y := range h {
 		for x := range w {
+			if bgMask[y*w+x] {
+				continue
+			}
 			c := img.RGBAAt(x, y)
 			if c.A == 0 {
 				continue
 			}
-			matched := false
-			for _, k := range bgKeys {
-				if colorDistManhattan(c, k) <= effTol {
-					matched = true
-					break
+			nearBg := false
+			for dy := -2; dy <= 2 && !nearBg; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				for dx := -2; dx <= 2; dx++ {
+					nx := x + dx
+					if nx >= 0 && nx < w && bgMask[ny*w+nx] {
+						nearBg = true
+						break
+					}
 				}
 			}
+			if !nearBg {
+				continue
+			}
+
 			if isGreenKey {
 				maxRB := maxInt(int(c.R), int(c.B))
 				gExcess := float64(int(c.G) - maxRB)
-				if matched || (int(c.G) > 85 && gExcess >= keyGreenExcess*0.52) {
-					img.SetRGBA(x, y, color.RGBA{0, 0, 0, 0})
-					continue
-				}
 				if gExcess > 2.0 {
-					// Smooth premultiplied alpha chroma unmixing for anti-aliased 2D HD outlines
 					bgWeight := math.Min(0.95, gExcess/(keyGreenExcess*0.55))
 					alpha := 1.0 - bgWeight*0.85
 					fgR := math.Max(0.0, float64(c.R)-bgWeight*float64(primaryKey.R))
 					fgB := math.Max(0.0, float64(c.B)-bgWeight*float64(primaryKey.B))
 					fgG := float64(maxRB) * 0.85
 					pmA := clampUint8(int(math.Round(255.0 * alpha)))
-					pmR := clampUint8(int(math.Round(fgR * alpha)))
-					pmG := clampUint8(int(math.Round(fgG * alpha)))
-					pmB := clampUint8(int(math.Round(fgB * alpha)))
-					if pmR > pmA {
-						pmR = pmA
-					}
-					if pmG > pmA {
-						pmG = pmA
-					}
-					if pmB > pmA {
-						pmB = pmA
-					}
+					pmR := minUint8(clampUint8(int(math.Round(fgR*alpha))), pmA)
+					pmG := minUint8(clampUint8(int(math.Round(fgG*alpha))), pmA)
+					pmB := minUint8(clampUint8(int(math.Round(fgB*alpha))), pmA)
 					img.SetRGBA(x, y, color.RGBA{R: pmR, G: pmG, B: pmB, A: pmA})
 				}
-				continue
-			}
-
-			if !matched && isMagentaKey {
-				minRB := min(int(c.B), int(c.R))
-				if minRB > 95 && minRB-int(c.G) > 26 {
-					matched = true
-				}
-			}
-			if matched {
-				img.SetRGBA(x, y, color.RGBA{0, 0, 0, 0})
 			} else if isMagentaKey {
 				if int(c.R) > int(c.G)+25 && int(c.B) > int(c.G)+25 {
-					c.R = c.G
-					c.B = c.G
+					c.R = minUint8(c.G, c.A)
+					c.B = minUint8(c.G, c.A)
+					img.SetRGBA(x, y, c)
+				}
+			} else if isBlueKey {
+				maxRG := maxInt(int(c.R), int(c.G))
+				if int(c.B) > maxRG+25 {
+					c.B = minUint8(uint8(maxRG), c.A)
 					img.SetRGBA(x, y, c)
 				}
 			}
 		}
 	}
+}
+
+func minUint8(a, b uint8) uint8 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func maxInt(a, b int) int {
@@ -1700,6 +2057,33 @@ func findMainBodyAndFullBBox(cell *image.RGBA) (fMinX, fMinY, fMaxX, fMaxY, bMin
 	return fMinX, fMinY, fMaxX, fMaxY, bMinX, bMinY, bMaxX, bMaxY, true
 }
 
+// computeTorsoAnchorX calculates the alpha-weighted horizontal center of mass
+// in the core torso band (20%..80% of body height) so extended swords or capes
+// do not cause the character's torso to lurch horizontally across frames.
+func computeTorsoAnchorX(cell *image.RGBA, bMinX, bMinY, bMaxX, bMaxY int) float64 {
+	bh := bMaxY - bMinY + 1
+	y0 := bMinY + int(math.Floor(float64(bh)*0.20))
+	y1 := bMinY + int(math.Ceil(float64(bh)*0.80))
+	if y1 > bMaxY {
+		y1 = bMaxY
+	}
+	var sumX, sumW float64
+	for y := y0; y <= y1; y++ {
+		for x := bMinX; x <= bMaxX; x++ {
+			a := cell.RGBAAt(x, y).A
+			if a >= 32 {
+				w := float64(a)
+				sumX += (float64(x) + 0.5) * w
+				sumW += w
+			}
+		}
+	}
+	if sumW > 0 {
+		return sumX / sumW
+	}
+	return float64(bMinX+bMaxX+1) * 0.5
+}
+
 func resampleCellToFrame(
 	cell *image.RGBA,
 	fMinX, fMinY, fMaxX, fMaxY int,
@@ -1708,39 +2092,20 @@ func resampleCellToFrame(
 	targetW, targetH int,
 	centerX, groundBottom bool,
 	pad int,
-	frameIdx int,
-	tags []CompiledTag,
+	pixelArt bool,
 ) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
 	if scale <= 0 {
 		scale = 1.0
 	}
 
-	bodyCenterX := float64(bMinX+bMaxX+1) * 0.5
+	bodyCenterX := computeTorsoAnchorX(cell, bMinX, bMinY, bMaxX, bMaxY)
 	bodyCenterY := float64(bMinY+bMaxY+1) * 0.5
 	bodyBottomY := float64(bMaxY + 1)
 
 	dstCenterX := float64(targetW) * 0.5
 	dstBottomY := float64(targetH - pad)
 	dstCenterY := float64(targetH) * 0.5
-
-	// Determine if this frame belongs to an airborne jump/fall tag to preserve vertical arc
-	airborneOffsetY := 0.0
-	for _, t := range tags {
-		if frameIdx >= t.FromFrame && frameIdx <= t.ToFrame {
-			tName := strings.ToLower(t.Name)
-			localIdx := frameIdx - t.FromFrame
-			span := t.ToFrame - t.FromFrame
-			if tName == "jump" && span >= 2 {
-				frac := float64(localIdx) / float64(span)
-				airborneOffsetY = -math.Sin(frac*math.Pi*0.75) * float64(targetH) * 0.14
-			} else if tName == "fall" && span >= 2 {
-				frac := float64(localIdx) / float64(span)
-				airborneOffsetY = -(1.0 - frac) * float64(targetH) * 0.14
-			}
-			break
-		}
-	}
 
 	cellBounds := cell.Bounds()
 	cw, ch := cellBounds.Dx(), cellBounds.Dy()
@@ -1753,7 +2118,7 @@ func resampleCellToFrame(
 		}
 		shiftY := 0
 		if groundBottom {
-			shiftY = int(math.Round(dstBottomY + airborneOffsetY - bodyBottomY))
+			shiftY = int(math.Round(dstBottomY - bodyBottomY))
 		} else {
 			shiftY = int(math.Round(dstCenterY - bodyCenterY))
 		}
@@ -1782,14 +2147,37 @@ func resampleCellToFrame(
 		return out
 	}
 
+	isHD := targetW >= 128 && targetH >= 128 && !pixelArt
+	if isHD {
+		// High-quality Catmull-Rom downsampling for 2D HD sprites.
+		srcW := fMaxX - fMinX + 1
+		srcH := fMaxY - fMinY + 1
+		dstW := maxInt(1, int(math.Round(float64(srcW)*scale)))
+		dstH := maxInt(1, int(math.Round(float64(srcH)*scale)))
+		var dstX0, dstY0 int
+		if centerX {
+			dstX0 = int(math.Round(dstCenterX - (bodyCenterX-float64(fMinX))*scale))
+		} else {
+			dstX0 = int(math.Round(float64(fMinX) * scale))
+		}
+		if groundBottom {
+			dstY0 = int(math.Round(dstBottomY - (bodyBottomY-float64(fMinY))*scale))
+		} else {
+			dstY0 = int(math.Round(dstCenterY - (bodyCenterY-float64(fMinY))*scale))
+		}
+		srcRect := image.Rect(fMinX, fMinY, fMaxX+1, fMaxY+1)
+		dstRect := image.Rect(dstX0, dstY0, dstX0+dstW, dstY0+dstH)
+		xdraw.CatmullRom.Scale(out, dstRect, cell, srcRect, draw.Over, nil)
+		return out
+	}
+
 	invScale := 1.0 / scale
 	filterRad := math.Max(0.5, invScale*0.5)
-	isHD := targetW >= 128 && targetH >= 128
 
 	for dy := range targetH {
 		var srcCenterY float64
 		if groundBottom {
-			srcCenterY = bodyBottomY - (dstBottomY+airborneOffsetY-(float64(dy)+0.5))*invScale
+			srcCenterY = bodyBottomY - (dstBottomY-(float64(dy)+0.5))*invScale
 		} else {
 			srcCenterY = bodyCenterY + ((float64(dy)+0.5)-dstCenterY)*invScale
 		}
@@ -1824,7 +2212,7 @@ func resampleCellToFrame(
 				sx1 = cw - 1
 			}
 
-			var sumR, sumG, sumB, sumA, count float64
+			var sumR, sumG, sumB, sumA, count, opaqueCount, sumLum float64
 			for sy := sy0; sy <= sy1; sy++ {
 				for sx := sx0; sx <= sx1; sx++ {
 					px := cell.RGBAAt(sx, sy)
@@ -1834,6 +2222,11 @@ func resampleCellToFrame(
 						sumG += float64(px.G)
 						sumB += float64(px.B)
 						sumA += float64(px.A)
+						if px.A >= 128 {
+							opaqueCount += 1.0
+							aNorm := float64(px.A) / 255.0
+							sumLum += 0.299*(float64(px.R)/aNorm) + 0.587*(float64(px.G)/aNorm) + 0.114*(float64(px.B)/aNorm)
+						}
 					}
 				}
 			}
@@ -1841,35 +2234,53 @@ func resampleCellToFrame(
 				continue
 			}
 			avgA := sumA / count
-			if isHD {
-				// Preserve smooth anti-aliased premultiplied alpha for 2D HD sprites
-				a8 := clampUint8(int(math.Round(avgA)))
-				if a8 < 8 {
-					continue
-				}
-				r8 := clampUint8(int(math.Round(sumR / count)))
-				g8 := clampUint8(int(math.Round(sumG / count)))
-				b8 := clampUint8(int(math.Round(sumB / count)))
-				if r8 > a8 {
-					r8 = a8
-				}
-				if g8 > a8 {
-					g8 = a8
-				}
-				if b8 > a8 {
-					b8 = a8
-				}
-				out.SetRGBA(dx, dy, color.RGBA{R: r8, G: g8, B: b8, A: a8})
-			} else {
-				// Crisp alpha threshold for low-res pixel art (< 128px)
-				if avgA < 110.0 {
-					continue
-				}
-				r8 := clampUint8(int(math.Round(sumR / (sumA / 255.0))))
-				g8 := clampUint8(int(math.Round(sumG / (sumA / 255.0))))
-				b8 := clampUint8(int(math.Round(sumB / (sumA / 255.0))))
-				out.SetRGBA(dx, dy, color.RGBA{R: r8, G: g8, B: b8, A: 255})
+			// Crisp alpha threshold for pixel art (< 128px or pixelArt=true)
+			if avgA < 110.0 {
+				continue
 			}
+			// Contrast-preserving (eye-preserving) pixel-art downsampling:
+			// If a small high-contrast feature (bright eye highlight or dark pupil) sits inside
+			// the footprint, preserve it instead of crushing it into mud.
+			if opaqueCount >= 4 {
+				meanLum := sumLum / opaqueCount
+				var bestDiff float64
+				var bestPx color.RGBA
+				var outlierCount float64
+				for sy := sy0; sy <= sy1; sy++ {
+					for sx := sx0; sx <= sx1; sx++ {
+						px := cell.RGBAAt(sx, sy)
+						if px.A < 128 {
+							continue
+						}
+						aNorm := float64(px.A) / 255.0
+						r := math.Min(255, float64(px.R)/aNorm)
+						g := math.Min(255, float64(px.G)/aNorm)
+						b := math.Min(255, float64(px.B)/aNorm)
+						lum := 0.299*r + 0.587*g + 0.114*b
+						diff := math.Abs(lum - meanLum)
+						if diff >= 55.0 {
+							outlierCount += 1.0
+							if diff > bestDiff {
+								bestDiff = diff
+								bestPx = color.RGBA{
+									R: clampUint8(int(math.Round(r))),
+									G: clampUint8(int(math.Round(g))),
+									B: clampUint8(int(math.Round(b))),
+									A: 255,
+								}
+							}
+						}
+					}
+				}
+				if bestDiff >= 55.0 && outlierCount/opaqueCount >= 0.08 && outlierCount/opaqueCount <= 0.45 {
+					out.SetRGBA(dx, dy, bestPx)
+					continue
+				}
+			}
+			r8 := clampUint8(int(math.Round(sumR / (sumA / 255.0))))
+			g8 := clampUint8(int(math.Round(sumG / (sumA / 255.0))))
+			b8 := clampUint8(int(math.Round(sumB / (sumA / 255.0))))
+			out.SetRGBA(dx, dy, color.RGBA{R: r8, G: g8, B: b8, A: 255})
 		}
 	}
 	return out

@@ -1,6 +1,6 @@
 # Music composition DSL specification
 
-Complete syntax reference for `.music` scores compiled by the `game-studio` MCP server (`music_synthesize` and `music_validate`).
+Complete syntax reference for `.music` scores compiled and validated by the `game-studio` MCP server (`music_synthesize`).
 
 A `.music` score has four sections: **headers**, **instruments (`inst`)**, **reusable patterns (`pattern`)**, and **multi-channel tracks (`track`)**.
 

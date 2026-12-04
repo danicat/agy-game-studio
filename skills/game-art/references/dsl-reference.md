@@ -116,7 +116,7 @@ Every material ramp has 4 premultiplied steps (`Step 0: Deep Shadow`, `Step 1: B
 
 ### 3.3 Custom Material Ramps (`ramp <name> #shadow #base #light #spec`)
 
-Define custom 4-step ramps at the top level of a `.sprite` file, or extract them from a reference image with the `sprite_extract_palette` MCP tool (`filePath: "character_sheet.png"`):
+Define custom 4-step ramps at the top level of a `.sprite` file using 4 hex stops from deepest shadow to bright highlight:
 
 ```text
 ramp cat_fur   #100E18 #1C192A #2E2942 #4A4366

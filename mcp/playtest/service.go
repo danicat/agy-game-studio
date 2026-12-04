@@ -181,7 +181,7 @@ func (s *Service) GetState() PersistedState {
 func (s *Service) UpdatePreferences(workspace, pkg *string, muted *bool, dvrDurationSec *int, theme *string) (PersistedState, error) {
 	var normWS string
 	if workspace != nil && strings.TrimSpace(*workspace) != "" {
-		w, err := NormalizeWorkspacePath(*workspace)
+		w, err := s.ValidateWorkspacePath(*workspace)
 		if err != nil {
 			return PersistedState{}, err
 		}

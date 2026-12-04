@@ -366,6 +366,28 @@ func inferDrumWaveFromGMDrumNote(note int) string {
 	}
 }
 
+var percussionTokens = map[string]struct{}{
+	"kick": {}, "bd": {}, "bassdrum": {},
+	"snare": {}, "sd": {},
+	"hat": {}, "hihat": {}, "ohat": {}, "openhat": {}, "closedhat": {}, "ch": {}, "oh": {},
+	"cymbal": {}, "crash": {}, "ride": {},
+	"clap": {}, "tom": {}, "toms": {}, "rim": {}, "rimshot": {},
+	"cowbell": {}, "shaker": {}, "tamb": {}, "tambourine": {},
+	"perc": {}, "drum": {}, "drums": {},
+}
+
+func hasPercussionToken(lowerName string) bool {
+	tokens := strings.FieldsFunc(lowerName, func(r rune) bool {
+		return r == '_' || r == '-' || r == ' ' || r == '.' || (r >= '0' && r <= '9')
+	})
+	for _, tok := range tokens {
+		if _, ok := percussionTokens[tok]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // IsPercussionInstrument returns true if the instrument should be routed to General MIDI Channel 10 (index 9).
 func IsPercussionInstrument(inst Instrument) bool {
 	if inst.GMDrumNote > 0 {
@@ -377,11 +399,8 @@ func IsPercussionInstrument(inst Instrument) bool {
 	if inst.WaveType == "noise" || IsYM2612DrumWave(inst.WaveType) {
 		return true
 	}
-	lowerName := strings.ToLower(inst.Name)
-	for _, kw := range []string{"kick", "snare", "hat", "cymbal", "crash", "ride", "clap", "tom", "rim", "cowbell", "shaker", "tamb"} {
-		if strings.Contains(lowerName, kw) {
-			return true
-		}
+	if hasPercussionToken(strings.ToLower(inst.Name)) {
+		return true
 	}
 	if inst.DefaultStartFreq > inst.DefaultEndFreq && inst.DefaultStartFreq > 0 && inst.DefaultStartFreq <= 320.0 && inst.DefaultEndFreq <= 120.0 {
 		return true

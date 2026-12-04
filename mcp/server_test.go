@@ -109,14 +109,14 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 	ctx := context.Background()
 	session, _ := connectInMemoryMCP(t)
 
-	if initRes := session.InitializeResult(); initRes == nil || initRes.ServerInfo == nil || initRes.ServerInfo.Version != "0.6.1" {
-		t.Fatalf("expected server version 0.6.1, got %+v", initRes)
+	if initRes := session.InitializeResult(); initRes == nil || initRes.ServerInfo == nil || initRes.ServerInfo.Version != "0.7.0" {
+		t.Fatalf("expected server version 0.7.0, got %+v", initRes)
 	}
 	if initRes := session.InitializeResult(); initRes.Capabilities == nil || initRes.Capabilities.Resources == nil {
 		t.Fatalf("expected server Resources capability to be advertised, got %+v", initRes.Capabilities)
 	}
 
-	// 1. Verify all 10 model-only asset tools + 6 Playtest MCP App tools are registered
+	// 1. Verify all 6 model-only asset tools + 6 Playtest MCP App tools are registered
 	toolsRes, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools failed: %v", err)
@@ -126,14 +126,10 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	modelOnlyTools := []string{
-		"sound_presets",
 		"music_synthesize",
-		"music_validate",
 		"sfx_synthesize",
-		"sprite_inspect",
 		"sprite_compile",
 		"sprite_normalize",
-		"sprite_extract_palette",
 		"image_generate",
 		"music_generate",
 	}
@@ -193,30 +189,22 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 		if !slices.Contains(reqFields, "prompt") || !slices.Contains(reqFields, "outPath") || len(reqFields) != 2 {
 			t.Fatalf("%s unexpected required fields: %v", mediaTool, reqFields)
 		}
+		if props, ok := schemaMap["properties"].(map[string]any); ok {
+			if _, hasProj := props["project"]; hasProj {
+				t.Fatalf("%s must not expose LLM-writable 'project' property", mediaTool)
+			}
+			if _, hasLoc := props["location"]; hasLoc {
+				t.Fatalf("%s must not expose LLM-writable 'location' property", mediaTool)
+			}
+		}
 		if tool.OutputSchema == nil {
 			t.Fatalf("%s missing OutputSchema", mediaTool)
 		}
 	}
 
-	// 2. sound_presets
-	presetsRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "sound_presets",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("sound_presets CallTool failed: %v", err)
-	}
-	presets := decodeStructured[SoundPresetsOutput](t, presetsRes)
-	if len(presets.SFXPresets) != 18 {
-		t.Fatalf("expected 18 SFX presets, got %d", len(presets.SFXPresets))
-	}
-	if len(presets.MusicPresets.WaveTypes) == 0 || len(presets.MusicPresets.YM2612Presets) == 0 {
-		t.Fatalf("expected non-empty music presets catalog")
-	}
-
 	tmpDir := t.TempDir()
 
-	// 3. sfx_synthesize (valid + invalid syntax)
+	// 2. sfx_synthesize (valid + invalid syntax returning IsError=true)
 	sfxWav := filepath.Join(tmpDir, "laser.wav")
 	sfxRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "sfx_synthesize",
@@ -245,12 +233,11 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bad sfx_synthesize CallTool failed: %v", err)
 	}
-	badSfx := decodeStructured[map[string]any](t, badSfxRes)
-	if badSfx["passed"] != false {
-		t.Fatalf("expected broken sfx DSL to return passed=false, got %+v", badSfx)
+	if errTxt := callToolErrorText(t, badSfxRes); !strings.Contains(errTxt, "unsupported wave type") {
+		t.Fatalf("expected broken sfx DSL to return IsError=true, got %q", errTxt)
 	}
 
-	// 4. music_synthesize & music_validate
+	// 3. music_synthesize (with folded minChannels / minDurationSec validation)
 	musicWav := filepath.Join(tmpDir, "song.wav")
 	musicStems := filepath.Join(tmpDir, "song.stems")
 	musicDSL := `
@@ -287,40 +274,22 @@ track ch2 bass: C2:4 C2:4 G1:4 G1:4
 	}
 
 	valRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "music_validate",
+		Name: "music_synthesize",
 		Arguments: map[string]any{
-			"filePath": filepath.Join("..", "tests", "fixtures", "music", "battle_theme.music"),
+			"filePath":       filepath.Join("..", "tests", "fixtures", "music", "battle_theme.music"),
+			"minChannels":    8,
+			"minDurationSec": 30,
 		},
 	})
 	if err != nil {
-		t.Fatalf("music_validate CallTool failed: %v", err)
+		t.Fatalf("music_synthesize(battle_theme) CallTool failed: %v", err)
 	}
 	valReport := decodeStructured[map[string]any](t, valRes)
 	if valReport["passed"] != true {
 		t.Fatalf("expected battle_theme.music validation to pass, got %+v", valReport)
 	}
 
-	// 5. sprite_inspect (.sprite and .aseprite)
-	inspPng := filepath.Join(tmpDir, "inspect.png")
-	inspRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "sprite_inspect",
-		Arguments: map[string]any{
-			"filePath":   filepath.Join("..", "tests", "fixtures", "sprite", "black_cat_anime.aseprite"),
-			"outPngPath": inspPng,
-		},
-	})
-	if err != nil {
-		t.Fatalf("sprite_inspect CallTool failed: %v", err)
-	}
-	if _, statErr := os.Stat(inspPng); statErr != nil {
-		t.Fatalf("expected inspected PNG output: %v", statErr)
-	}
-	inspReport := decodeStructured[map[string]any](t, inspRes)
-	if inspReport["passed"] != true {
-		t.Fatalf("expected sprite_inspect to pass, got %+v", inspReport)
-	}
-
-	// 6. sprite_compile
+	// 4. sprite_compile
 	compPng := filepath.Join(tmpDir, "compiled.png")
 	compRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "sprite_compile",
@@ -362,23 +331,7 @@ track ch2 bass: C2:4 C2:4 G1:4 G1:4
 		t.Fatalf("expected 32 frames from black_cat_anime.png, got %v", normReport["totalFrames"])
 	}
 
-	// 8. sprite_extract_palette
-	palRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "sprite_extract_palette",
-		Arguments: map[string]any{
-			"filePath": filepath.Join("..", "tests", "fixtures", "sprite", "black_cat_anime.png"),
-			"numRamps": 4,
-		},
-	})
-	if err != nil {
-		t.Fatalf("sprite_extract_palette CallTool failed: %v", err)
-	}
-	palReport := decodeStructured[map[string]any](t, palRes)
-	if palReport["dsl"] == "" {
-		t.Fatalf("expected non-empty ramp DSL from sprite_extract_palette")
-	}
-
-	// 9 & 10. image_generate & music_generate fail-fast validation and auth errors
+	// 6. image_generate & music_generate fail-fast validation and auth errors
 	for _, key := range []string{
 		"GEMINI_API_KEY",
 		"GOOGLE_API_KEY",
@@ -387,11 +340,11 @@ track ch2 bass: C2:4 C2:4 G1:4 G1:4
 		"GOOGLE_CLOUD_LOCATION",
 		"GOOGLE_GENAI_USE_ENTERPRISE",
 		"GOOGLE_GENAI_USE_VERTEXAI",
-		"GOOGLE_APPLICATION_CREDENTIALS",
 		"GOOGLE_GEMINI_BASE_URL",
 	} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(tmpDir, "nonexistent_adc.json"))
 
 	badImgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "image_generate",
@@ -500,6 +453,26 @@ track ch2 bass: C2:4 C2:4 G1:4 G1:4
 						"type": "model_output",
 						"content": []any{
 							map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(mp3Data), "mime_type": "audio/mp3"},
+						},
+					},
+				},
+			})
+			return
+		}
+		if strings.Contains(r.URL.Path, "generateContent") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{
+								map[string]any{
+									"inlineData": map[string]any{
+										"mimeType": "image/png",
+										"data":     base64.StdEncoding.EncodeToString(pngData),
+									},
+								},
+							},
 						},
 					},
 				},
@@ -785,52 +758,8 @@ func TestOpenPlaytestWorkspaceDiscovery(t *testing.T) {
 		t.Fatalf("expected open_playtest({}) to restore LastWorkspace and recover stale pkg, got %+v", openOut)
 	}
 
-	// 2. Client ListRoots discovery (prefers Go module root over plain non-Go directory)
-	plainRoot := filepath.Join(t.TempDir(), "notes")
-	if err := os.MkdirAll(plainRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rootsSvc, err := playtest.NewService(playtest.Config{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("playtest.NewService failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rootsSvc.Close() })
-
-	rootsServer := NewServer(rootsSvc)
-	rootsClient := mcp.NewClient(&mcp.Implementation{Name: "roots-client", Version: "0.1.0"}, &mcp.ClientOptions{
-		Capabilities: &mcp.ClientCapabilities{
-			RootsV2: &mcp.RootCapabilities{},
-		},
-	})
-	rootsClient.AddRoots(
-		&mcp.Root{URI: "file://" + plainRoot, Name: "notes"},
-		&mcp.Root{URI: "file://" + gameWS, Name: "my-game"},
-	)
-
-	srvT, cliT := mcp.NewInMemoryTransports()
-	if _, err := rootsServer.Connect(ctx, srvT, nil); err != nil {
-		t.Fatalf("rootsServer.Connect failed: %v", err)
-	}
-	rootsSession, err := rootsClient.Connect(ctx, cliT, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		t.Fatalf("rootsClient.Connect failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rootsSession.Close() })
-
-	rootsOpenRes, err := rootsSession.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "open_playtest",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("open_playtest({}) with roots failed: %v", err)
-	}
-	rootsOpenOut := decodeStructured[OpenPlaytestOutput](t, rootsOpenRes)
-	if rootsOpenOut.Workspace != gameWS || rootsOpenOut.Pkg != "./examples/demo" || !rootsOpenOut.HasGoMod {
-		t.Fatalf("expected ListRoots to select Go workspace %q (./examples/demo), got %+v", gameWS, rootsOpenOut)
-	}
-
-	// Confirm playtest_fs_info also reflects the discovered workspace
-	fsInfoRes, err := rootsSession.CallTool(ctx, &mcp.CallToolParams{
+	// Confirm playtest_fs_info also reflects the restored workspace
+	fsInfoRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "playtest_fs_info",
 		Arguments: map[string]any{},
 	})
@@ -840,14 +769,6 @@ func TestOpenPlaytestWorkspaceDiscovery(t *testing.T) {
 	fsInfo := decodeStructured[playtest.FsInfo](t, fsInfoRes)
 	if fsInfo.WorkspaceDir != gameWS || fsInfo.DefaultDir != gameWS {
 		t.Fatalf("expected playtest_fs_info to return %q, got %+v", gameWS, fsInfo)
-	}
-
-	// 3. SEP-2577 protocol-version guard skips ListRoots when ProtocolVersion >= "2026-07-28"
-	if shouldSkipListRoots("") || shouldSkipListRoots("2025-03-26") || shouldSkipListRoots("2025-11-25") {
-		t.Fatalf("expected pre-SEP-2577 protocol versions to allow ListRoots")
-	}
-	if !shouldSkipListRoots("2026-07-28") || !shouldSkipListRoots("2026-10-01") {
-		t.Fatalf("expected ProtocolVersion >= 2026-07-28 to skip ListRoots per SEP-2577")
 	}
 }
 

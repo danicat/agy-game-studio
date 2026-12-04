@@ -17,9 +17,12 @@ package media
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 	"google.golang.org/genai"
 	"google.golang.org/genai/interactions/models/interactions"
 	"google.golang.org/genai/interactions/models/operations"
@@ -60,6 +63,7 @@ type MusicOptions struct {
 	InputImages   []string
 	OutPath       string
 	OutLyricsPath string
+	BaseDir       string
 	Auth          AuthOptions
 }
 
@@ -99,15 +103,18 @@ func resolveMusicModel(modelArg string) (string, error) {
 }
 
 func resolveAudioFormat(outPath, explicitFormat, modelID, apiMode string) (string, error) {
-	lowerName := strings.ToLower(strings.TrimSpace(outPath))
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(outPath)))
 	explicit := strings.TrimSpace(explicitFormat)
 
 	var resolved string
 	if explicit == "" {
-		if strings.HasSuffix(lowerName, ".wav") {
+		switch ext {
+		case ".wav":
 			resolved = "wav"
-		} else {
+		case ".mp3":
 			resolved = "mp3"
+		default:
+			return "", fmt.Errorf("output filename %q must end with '.wav' or '.mp3' (Lyria outputs WAV or MP3 audio)", outPath)
 		}
 	} else {
 		switch explicit {
@@ -116,11 +123,11 @@ func resolveAudioFormat(outPath, explicitFormat, modelID, apiMode string) (strin
 		default:
 			return "", fmt.Errorf("unsupported format %q (valid choices: mp3, wav)", explicitFormat)
 		}
-		if explicit == "mp3" && strings.HasSuffix(lowerName, ".wav") {
-			return "", fmt.Errorf("output filename %q ends with '.wav' but format 'mp3' was explicitly requested; omit format or use a '.mp3' filename", outPath)
+		if explicit == "mp3" && ext != ".mp3" {
+			return "", fmt.Errorf("output filename %q must end with '.mp3' when format 'mp3' is requested", outPath)
 		}
-		if explicit == "wav" && strings.HasSuffix(lowerName, ".mp3") {
-			return "", fmt.Errorf("output filename %q ends with '.mp3' but format 'wav' was explicitly requested; use a '.wav' filename or pass format 'mp3'", outPath)
+		if explicit == "wav" && ext != ".wav" {
+			return "", fmt.Errorf("output filename %q must end with '.wav' when format 'wav' is requested", outPath)
 		}
 	}
 
@@ -131,6 +138,66 @@ func resolveAudioFormat(outPath, explicitFormat, modelID, apiMode string) (strin
 		return "", fmt.Errorf("WAV output via response_format requires apiMode 'interactions' (not 'models')")
 	}
 	return resolved, nil
+}
+
+// verifyWAVFormat checks that data is a valid RIFF/WAVE 16-bit 44.1 kHz stereo PCM file
+// with 4-byte aligned frames suitable for Ebitengine audio/wav.
+func verifyWAVFormat(data []byte) error {
+	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		return fmt.Errorf("invalid WAV audio returned: missing RIFF/WAVE header")
+	}
+	var (
+		hasFmt        bool
+		hasData       bool
+		audioFormat   uint16
+		numChannels   uint16
+		sampleRate    uint32
+		blockAlign    uint16
+		bitsPerSample uint16
+		dataSize      uint32
+	)
+	offset := 12
+	for offset+8 <= len(data) {
+		chunkID := string(data[offset : offset+4])
+		chunkSize := binary.LittleEndian.Uint32(data[offset+4 : offset+8])
+		payloadStart := offset + 8
+		payloadEnd := payloadStart + int(chunkSize)
+		if payloadEnd > len(data) {
+			return fmt.Errorf("invalid WAV audio returned: truncated %q chunk", chunkID)
+		}
+		switch chunkID {
+		case "fmt ":
+			if chunkSize < 16 {
+				return fmt.Errorf("invalid WAV audio returned: fmt chunk too small (%d bytes)", chunkSize)
+			}
+			audioFormat = binary.LittleEndian.Uint16(data[payloadStart : payloadStart+2])
+			numChannels = binary.LittleEndian.Uint16(data[payloadStart+2 : payloadStart+4])
+			sampleRate = binary.LittleEndian.Uint32(data[payloadStart+4 : payloadStart+8])
+			blockAlign = binary.LittleEndian.Uint16(data[payloadStart+12 : payloadStart+14])
+			bitsPerSample = binary.LittleEndian.Uint16(data[payloadStart+14 : payloadStart+16])
+			hasFmt = true
+		case "data":
+			dataSize = chunkSize
+			hasData = true
+		}
+		offset = payloadEnd
+		if chunkSize%2 == 1 && offset < len(data) {
+			offset++
+		}
+	}
+	if !hasFmt || !hasData {
+		return fmt.Errorf("invalid WAV audio returned: missing fmt or data chunk")
+	}
+	if audioFormat != 1 {
+		return fmt.Errorf("unsupported WAV encoding format %d (expected PCM=1)", audioFormat)
+	}
+	if sampleRate != 44100 || numChannels != 2 || bitsPerSample != 16 || blockAlign != 4 {
+		return fmt.Errorf("WAV format mismatch: got %d Hz %d-ch %d-bit (blockAlign=%d), want 44100 Hz 2-ch 16-bit PCM (blockAlign=4)", sampleRate, numChannels, bitsPerSample, blockAlign)
+	}
+	if dataSize == 0 || dataSize%4 != 0 {
+		return fmt.Errorf("WAV data chunk length %d is not 4-byte frame aligned", dataSize)
+	}
+	return nil
 }
 
 func validateMusicOptions(opts MusicOptions) (validatedMusicConfig, error) {
@@ -179,12 +246,21 @@ func GenerateMusic(ctx context.Context, opts MusicOptions) (MusicGenerateReport,
 		return MusicGenerateReport{}, err
 	}
 
+	if _, err := pathjail.ValidatePath(opts.OutPath, opts.BaseDir); err != nil {
+		return MusicGenerateReport{}, fmt.Errorf("output path %q: %w", opts.OutPath, err)
+	}
+	if strings.TrimSpace(opts.OutLyricsPath) != "" {
+		if _, err := pathjail.ValidatePath(opts.OutLyricsPath, opts.BaseDir); err != nil {
+			return MusicGenerateReport{}, fmt.Errorf("lyrics output path %q: %w", opts.OutLyricsPath, err)
+		}
+	}
+
 	client, err := NewClient(ctx, opts.Auth)
 	if err != nil {
 		return MusicGenerateReport{}, err
 	}
 
-	images, err := loadInputImages(opts.InputImages, cfg.inputMIMEs)
+	images, err := loadInputImages(opts.InputImages, cfg.inputMIMEs, opts.BaseDir)
 	if err != nil {
 		return MusicGenerateReport{}, err
 	}
@@ -213,20 +289,28 @@ func GenerateMusic(ctx context.Context, opts MusicOptions) (MusicGenerateReport,
 		}
 	}
 
-	if err := writeOutputFile(opts.OutPath, audioBytes); err != nil {
+	if cfg.audioFormat == "wav" {
+		if err := verifyWAVFormat(audioBytes); err != nil {
+			return MusicGenerateReport{}, err
+		}
+	}
+
+	writtenPath, err := writeOutputFile(opts.OutPath, audioBytes, opts.BaseDir)
+	if err != nil {
 		return MusicGenerateReport{}, err
 	}
 
 	outLyricsPath := ""
 	if lyrics != "" && strings.TrimSpace(opts.OutLyricsPath) != "" {
-		if err := writeOutputFile(opts.OutLyricsPath, []byte(lyrics)); err != nil {
+		writtenLyrics, err := writeOutputFile(opts.OutLyricsPath, []byte(lyrics), opts.BaseDir)
+		if err != nil {
 			return MusicGenerateReport{}, err
 		}
-		outLyricsPath = opts.OutLyricsPath
+		outLyricsPath = writtenLyrics
 	}
 
 	return MusicGenerateReport{
-		OutPath:       opts.OutPath,
+		OutPath:       writtenPath,
 		OutLyricsPath: outLyricsPath,
 		Model:         cfg.modelID,
 		APIMode:       cfg.apiMode,
@@ -251,11 +335,13 @@ func generateMusicInteractions(ctx context.Context, client *genai.Client, cfg va
 		rfPtr = &rf
 	}
 
+	storeFalse := false
 	res, err := client.Interactions.Create(ctx, operations.CreateInteractionRequest{
 		Body: operations.NewCreateInteractionRequestBody(interactions.CreateModelInteraction{
 			Model:          interactions.Model(cfg.modelID),
 			Input:          &input,
 			ResponseFormat: rfPtr,
+			Store:          &storeFalse,
 		}),
 	})
 	if err != nil {

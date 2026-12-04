@@ -79,4 +79,4 @@
   - **Coordinate & Collision System**: [e.g., AABB tilemap sweep (platformer/top-down), Uniform Spatial Hash (bullet-heaven/shmup), Axial/Diamond Grid Coordinates (tactics/isometric/puzzle), or UI Hit-Testing Rects (deckbuilder/VN)]
   - **Zero-Allocation Hot Loop**: Pre-allocated entity/particle slices and reused `ebiten.DrawImageOptions` / 4-byte aligned audio buffers (`len(pcm) &^ 3`) inside `Update()` and `Draw()`
   - **Save Persistence & Backend**: [None | Build-tagged atomic JSON in `os.UserConfigDir()` (desktop) + `window.localStorage` (WASM) | Cloud Run REST leaderboard]
-  - **Verification**: `go test ./...` and headless + `GOOS=js GOARCH=wasm` browser playtest on `http://localhost:8080`
+  - **Verification**: `go test -race ./...`, `GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/game`, and interactive 60 FPS playtest in the Game Studio Side Pane (`open_playtest`)

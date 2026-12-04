@@ -64,6 +64,7 @@ type Instrument struct {
 	ModIndexStart      float64 // FM modulation index at start
 	ModIndexEnd        float64 // FM modulation index at end
 	ModIndex           float64 // Fallback FM modulation index
+	HasModIndexSweep   bool    // True when mod_index=a->b was explicitly specified (allows end=0)
 	NoiseFilter        float64 // Single-pole LPF coefficient for noise (0.0 to 1.0]
 	NoiseBlend         float64 // Blend between oscillator (0.0) and filtered noise (1.0)
 	NoiseType          string  // "white" or "psg" (periodic LFSR)
@@ -333,7 +334,7 @@ func ParseDSL(dslText string) (*Score, error) {
 			})
 		} else {
 			if len(stmts) == 0 {
-				return nil, fmt.Errorf("line %d: unexpected token %q before any directive", lineNum, firstWord)
+				return nil, fmt.Errorf("line %d: unexpected token before any directive (expected a valid .sfx directive such as title, bpm, inst, step, seq, or track)", lineNum)
 			}
 			prev := &stmts[len(stmts)-1]
 			if prev.keyword == "pattern" || prev.keyword == "track" || prev.keyword == "seq" {
@@ -837,6 +838,7 @@ func parseInstrumentOrStepAttrs(name, attrText string, bpm float64, isStep bool)
 				inst.ModIndexStart = m1
 				inst.ModIndexEnd = m2
 				inst.ModIndex = m1
+				inst.HasModIndexSweep = true
 			} else {
 				mi, err2 := strconv.ParseFloat(modIdxStr, 64)
 				if err2 != nil || mi < 0 {
@@ -845,6 +847,7 @@ func parseInstrumentOrStepAttrs(name, attrText string, bpm float64, isStep bool)
 				inst.ModIndexStart = mi
 				inst.ModIndexEnd = mi
 				inst.ModIndex = mi
+				inst.HasModIndexSweep = true
 			}
 			if strings.HasSuffix(strings.ToLower(parts[0]), "hz") {
 				mf, err1 := parseHzNumber(parts[0])
@@ -884,6 +887,7 @@ func parseInstrumentOrStepAttrs(name, attrText string, bpm float64, isStep bool)
 				inst.ModIndexStart = m1
 				inst.ModIndexEnd = m2
 				inst.ModIndex = m1
+				inst.HasModIndexSweep = true
 			} else {
 				mi, err := strconv.ParseFloat(val, 64)
 				if err != nil || mi < 0 {
@@ -892,6 +896,7 @@ func parseInstrumentOrStepAttrs(name, attrText string, bpm float64, isStep bool)
 				inst.ModIndexStart = mi
 				inst.ModIndexEnd = mi
 				inst.ModIndex = mi
+				inst.HasModIndexSweep = true
 			}
 
 		case "noise":
@@ -990,6 +995,9 @@ func parseInstrumentOrStepAttrs(name, attrText string, bpm float64, isStep bool)
 
 	if !hasWave {
 		return inst, 0, fmt.Errorf("missing required 'wave=<type>' or 'preset=<name>' attribute")
+	}
+	if (inst.WaveType == "psg_noise" || inst.WaveType == "periodic_noise") && inst.NoiseType == "" {
+		inst.NoiseType = "psg"
 	}
 	if (inst.WaveType == "noise" || inst.WaveType == "psg_noise" || inst.WaveType == "periodic_noise") && !hasExplicitNoiseBlend {
 		inst.NoiseBlend = 1.0
@@ -1722,10 +1730,35 @@ func applyAntiClickRamp(pcm []byte) {
 	}
 }
 
+const MaxSFXDurationSec = 60.0
+
+// EstimateScoreDurationSec computes the maximum track duration in seconds before allocating PCM buffers.
+func EstimateScoreDurationSec(score *Score) float64 {
+	if score == nil {
+		return 0
+	}
+	maxSec := 0.0
+	for _, tr := range score.Tracks {
+		var trSec float64
+		for _, ev := range tr.Events {
+			if ev.DurationSec > 0 {
+				trSec += ev.DurationSec
+			}
+		}
+		if trSec > maxSec {
+			maxSec = trSec
+		}
+	}
+	return maxSec
+}
+
 // SynthesizeScore renders all tracks of a parsed Score into a 4-byte aligned 16-bit 44.1kHz stereo PCM buffer.
 func SynthesizeScore(score *Score) ([]byte, error) {
 	if score == nil || len(score.Tracks) == 0 {
 		return nil, fmt.Errorf("synthesize score: score is nil or has no tracks")
+	}
+	if estDur := EstimateScoreDurationSec(score); estDur > MaxSFXDurationSec {
+		return nil, fmt.Errorf("SFX duration %.2fs exceeds maximum allowed duration %.0fs", estDur, MaxSFXDurationSec)
 	}
 
 	var trackPCMs [][]byte
@@ -1853,14 +1886,16 @@ func renderNoteEventInto(out []byte, numSamples int, ev NoteEvent, rngSeed int64
 
 	modStart := inst.ModIndexStart
 	modEnd := inst.ModIndexEnd
-	if modStart <= 0 {
-		modStart = inst.ModIndex
+	if !inst.HasModIndexSweep {
 		if modStart <= 0 {
-			modStart = 2.0
+			modStart = inst.ModIndex
+			if modStart <= 0 {
+				modStart = 2.0
+			}
 		}
-	}
-	if modEnd <= 0 {
-		modEnd = modStart
+		if modEnd <= 0 {
+			modEnd = modStart
+		}
 	}
 
 	lpfStart := inst.LPFStart

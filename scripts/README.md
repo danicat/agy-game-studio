@@ -21,6 +21,6 @@ Downloads a prebuilt `agy-game-studio` release archive from GitHub Releases (mac
 
 ```bash
 ./scripts/install.sh
-./scripts/install.sh --version v0.6.1 --dir ~/.gemini/config/plugins/agy-game-studio
+./scripts/install.sh --version v0.7.0 --dir ~/.gemini/config/plugins/agy-game-studio
 ./scripts/install.sh --help
 ```

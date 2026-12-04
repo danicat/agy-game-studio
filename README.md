@@ -4,7 +4,7 @@
 
 # Game Studio (`agy-game-studio`)
 
-**Game Studio** (`v0.6.1`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 8 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
+**Game Studio** (`v0.7.0`) is a 2D game development plugin for [Google Antigravity](https://antigravity.google), Go, and [Ebitengine](https://ebitengine.org/). It bundles 4 game-dev skills, a single Go MCP server, and a 60 FPS WebAssembly playtest side pane with rolling 2-minute DVR video capture.
 
 ![Game Studio running Neon Bastion at 60 FPS](assets/playtest-studio-live.png)
 
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/danicat/agy-game-studio/main/script
 To pin a version or custom folder:
 
 ```bash
-./scripts/install.sh --version v0.6.1 --dir ~/.gemini/config/plugins/agy-game-studio
+./scripts/install.sh --version v0.7.0 --dir ~/.gemini/config/plugins/agy-game-studio
 ```
 
 ### Windows
@@ -69,34 +69,26 @@ The side pane compiles your Go game to WebAssembly and runs it at 60 FPS inside 
 - **Bottom Agent Dock**: Choose **Frame** (PNG screenshot) or **Clip** (`10s`, `30s`, `60s`, or `120s` H.264 MP4 with audio), toggle **Logs**, or send build error logs. Click **Attach** (`⇧⌘↵`) to queue items for your next message, or **Send** (`⌘↵`) to post a plain-text report right away.
 - **Settings (`⌘,`)**: Shows read-only AI sign-in and Go compiler status (keys stay in your shell or `mcp_config.json`), per-project package and clip defaults, and theme (`Follow Host`, `Light`, or `Dark`).
 
-## Bundled skills (8)
+## Bundled skills (4)
 
 | Skill | Purpose |
 | :--- | :--- |
-| [`vibe-game-developer`](skills/vibe-game-developer/SKILL.md) | Coordinates the full 2D Go and Ebitengine workflow across all companion skills, asset tools, and Playtest. |
-| [`game-design`](skills/game-design/SKILL.md) | Runs a focused design interview and writes a structured `GDD.md`. |
-| [`ebitengineer`](skills/ebitengineer/SKILL.md) | Covers Go and Ebitengine architecture, scene state machines, `//go:embed` assets, Kage shaders, and WASM builds. |
-| [`sprite-design`](skills/sprite-design/SKILL.md) | Authors `.sprite` DSL files, `.aseprite` binaries, sheet normalization, and palette ramps. |
-| [`procedural-sfx`](skills/procedural-sfx/SKILL.md) | Compiles `.sfx` sound effects to 44.1 kHz stereo WAV files. |
-| [`procedural-music`](skills/procedural-music/SKILL.md) | Compiles polyphonic `.music` soundtracks using YM2612 + SN76489 or macOS CoreAudio. |
-| [`nano-banana`](skills/nano-banana/SKILL.md) | Generates character sheets, chroma-key sprite grids, and backgrounds with `image_generate`. |
-| [`lyria`](skills/lyria/SKILL.md) | Generates 44.1 kHz stereo tracks and songs with `music_generate`. |
+| [`game-design`](skills/game-design/SKILL.md) | Runs a Socratic design interview, writes `GDD.md`, and coordinates the end-to-end build workflow across art, audio, engineering, and Playtest. |
+| [`game-art`](skills/game-art/SKILL.md) | Guides Character Sheets, per-action chroma-key sprite strips, Master Atlas stitching (`sprite_normalize`), parallax backdrops, animated water, and `.sprite` DSL compilation. |
+| [`game-audio`](skills/game-audio/SKILL.md) | Guides 8-to-10 channel `.music` soundtracks (`@delay`, `@lpf` sweeps), BGM-key-matched multi-cue `.sfx` banks, and Lyria 3 studio tracks. |
+| [`ebitengineer`](skills/ebitengineer/SKILL.md) | Pure Go and Ebitengine v2 engineering: modular `internal/` architecture, PNG+Aseprite JSON `AnimationController`, priority PCM mixer, Kage shaders, headless 600-frame progression tests, and WASM builds. |
 
-## MCP tools (`game-studio`)
+## MCP tools (`game-studio`, 7 model-visible)
 
 | Tool | What it does |
 | :--- | :--- |
-| `open_playtest` | Opens or updates the 60 FPS Ebitengine WASM Playtest side pane. |
-| `sound_presets` | Lists built-in SFX presets, music wave types, FM patches, and tempo markings. |
-| `sfx_synthesize` | Synthesizes and validates `.sfx` cues into 16-bit 44.1 kHz stereo WAV files. |
-| `music_synthesize` | Synthesizes `.music` scores into 16-bit 44.1 kHz stereo WAV files and optional track stems. |
-| `music_validate` | Checks `.music` scores for channel count, duration, drift, and consonance rules. |
-| `sprite_inspect` | Inspects `.sprite`, `.aseprite`, or `.png` sheets and optionally renders a PNG preview. |
-| `sprite_compile` | Compiles `.sprite` specs into packed PNG sheets, JSON manifests, `.aseprite` files, and GIF previews. |
-| `sprite_normalize` | Strips chroma-key backgrounds, centers and grounds frames, and exports ready-to-embed sprite sheets. |
-| `sprite_extract_palette` | Extracts 4-step shading ramps from a reference image as `.sprite` directives. |
-| `image_generate` | Generates or edits game art and sprite sheets with Google Nano Banana models. |
-| `music_generate` | Generates stereo game soundtracks and songs with Google Lyria models. |
+| `open_playtest` | Opens or updates the 60 FPS Ebitengine WASM Playtest side pane (`eager: true`). |
+| `image_generate` | Generates or edits character sheets, parallax planes, and chroma-key sprite strips with Google Nano Banana models. |
+| `sprite_normalize` | Strips chroma-key backgrounds with exterior flood-fill, anchors torso/feet, stitches per-action strips, and exports PNG, standard Aseprite JSON, `.sprite`, `.aseprite`, QA preview, and GIF sheets. |
+| `sprite_compile` | Compiles `.sprite` specs into packed PNG sheets, standard Aseprite JSON manifests, `.aseprite` files, previews, and GIF animations. |
+| `music_synthesize` | Synthesizes, validates (`minChannels`, `minDurationSec`), and analyzes `.music` scores into sample-exact 16-bit 44.1 kHz stereo WAV files and optional track stems. |
+| `sfx_synthesize` | Synthesizes and validates `.sfx` cues or multi-cue `sfx "<name>"` banks into 16-bit 44.1 kHz stereo WAV files. |
+| `music_generate` | Generates 44.1 kHz stereo songs and soundtracks with Google Lyria 3 models. |
 
 Games embed all baked `.png`, `.json`, `.wav`, and `.mp3` files with Go's `//go:embed`, so compiled binaries and `game.wasm` run with zero external file I/O.
 

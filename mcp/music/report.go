@@ -20,8 +20,11 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 )
 
 // TrackMetadata describes a single polyphonic track in a Score for the Sound Studio UI.
@@ -91,13 +94,16 @@ type ValidateReport struct {
 
 // SynthesizeOptions configures headless .music DSL synthesis.
 type SynthesizeOptions struct {
-	DSL          string
-	FilePath     string
-	Apple        bool
-	SoloTracks   []string
-	MuteTracks   []string
-	OutWavPath   string
-	OutStemsPath string
+	DSL            string
+	FilePath       string
+	BaseDir        string
+	Apple          bool
+	SoloTracks     []string
+	MuteTracks     []string
+	OutWavPath     string
+	OutStemsPath   string
+	MinChannels    int
+	MinDurationSec float64
 }
 
 // SynthesizeScoreStemsWithOptions renders a parsed Score into both a master mix and per-track stem buffers.
@@ -232,19 +238,39 @@ func extractTrackMetadata(score *Score) []TrackMetadata {
 	return tracks
 }
 
-func loadMusicScore(dsl, filePath string) (*Score, error) {
+func loadMusicScore(dsl, filePath, baseDir string) (*Score, error) {
 	if strings.TrimSpace(dsl) != "" {
 		return ParseDSL(dsl)
 	}
 	if strings.TrimSpace(filePath) != "" {
-		return LoadDSLFile(filePath)
+		safePath, err := pathjail.ValidatePath(filePath, baseDir)
+		if err != nil {
+			return nil, fmt.Errorf("filePath %q: %w", filePath, err)
+		}
+		return LoadDSLFile(safePath)
 	}
 	return nil, fmt.Errorf("missing DSL text or filePath")
 }
 
 // Synthesize parses, synthesizes, and analyzes a .music DSL score, optionally writing WAV and stems files.
 func Synthesize(opts SynthesizeOptions) SynthReport {
-	score, err := loadMusicScore(opts.DSL, opts.FilePath)
+	var safeOutWav, safeOutStems string
+	if strings.TrimSpace(opts.OutWavPath) != "" {
+		p, err := pathjail.ValidatePath(opts.OutWavPath, opts.BaseDir)
+		if err != nil {
+			return synthErrorReport(fmt.Errorf("outWavPath %q: %w", opts.OutWavPath, err))
+		}
+		safeOutWav = p
+	}
+	if strings.TrimSpace(opts.OutStemsPath) != "" {
+		p, err := pathjail.ValidatePath(opts.OutStemsPath, opts.BaseDir)
+		if err != nil {
+			return synthErrorReport(fmt.Errorf("outStemsPath %q: %w", opts.OutStemsPath, err))
+		}
+		safeOutStems = p
+	}
+
+	score, err := loadMusicScore(opts.DSL, opts.FilePath, opts.BaseDir)
 	if err != nil {
 		return synthErrorReport(err)
 	}
@@ -252,6 +278,15 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 	issues := []string{}
 	if err := ValidateScoreTheory(score); err != nil {
 		issues = append(issues, err.Error())
+	}
+	if opts.MinChannels > 0 || opts.MinDurationSec > 0 {
+		minCh := opts.MinChannels
+		if minCh <= 0 {
+			minCh = 1
+		}
+		if err := ValidateProductionBGM(score, minCh, opts.MinDurationSec); err != nil {
+			issues = append(issues, err.Error())
+		}
 	}
 
 	pcm, trackPCMs, err := SynthesizeScoreStemsWithOptions(score, opts.Apple)
@@ -261,8 +296,11 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 	pcm = pcm[:len(pcm)&^3]
 
 	// Export all unfiltered per-track stems so the WebAudio mixer has every channel.
-	if opts.OutStemsPath != "" {
-		if err := ExportStemsBinary(opts.OutStemsPath, score.Tracks, trackPCMs); err != nil {
+	if safeOutStems != "" {
+		if err := os.MkdirAll(filepath.Dir(safeOutStems), 0o755); err != nil {
+			return synthErrorReport(fmt.Errorf("create stems directory: %w", err))
+		}
+		if err := ExportStemsBinary(safeOutStems, score.Tracks, trackPCMs); err != nil {
 			return synthErrorReport(fmt.Errorf("export stems: %w", err))
 		}
 	}
@@ -306,8 +344,11 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 		}
 	}
 
-	if opts.OutWavPath != "" {
-		if err := ExportWAV(opts.OutWavPath, pcm); err != nil {
+	if safeOutWav != "" {
+		if err := os.MkdirAll(filepath.Dir(safeOutWav), 0o755); err != nil {
+			return synthErrorReport(fmt.Errorf("create WAV directory: %w", err))
+		}
+		if err := ExportWAV(safeOutWav, pcm); err != nil {
 			return synthErrorReport(fmt.Errorf("export WAV: %w", err))
 		}
 	}
@@ -402,7 +443,7 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 		BoundaryClean:    boundaryClean,
 		Issues:           issues,
 		Tracks:           extractTrackMetadata(score),
-		WavPath:          opts.OutWavPath,
+		WavPath:          safeOutWav,
 	}
 }
 
@@ -415,7 +456,7 @@ func Validate(dsl, filePath string, minChannels int, minDurationSec float64) Val
 		minDurationSec = 30.0
 	}
 
-	score, err := loadMusicScore(dsl, filePath)
+	score, err := loadMusicScore(dsl, filePath, "")
 	if err != nil {
 		return ValidateReport{
 			Passed: false,

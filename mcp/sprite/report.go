@@ -21,9 +21,18 @@ import (
 	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
+	_ "golang.org/x/image/webp"
+)
+
+const (
+	maxSpriteImageDim    = 16384
+	maxSpriteImagePixels = 64 * 1024 * 1024
 )
 
 // SynthReport is the structured QA and metadata report for .sprite, .aseprite, and PNG sprite sheets.
@@ -80,15 +89,29 @@ type CompileOptions struct {
 	Scale           int
 }
 
+// NormalizeStripInput describes one heterogeneous per-action sprite strip to stitch into a Master Atlas.
+type NormalizeStripInput struct {
+	Path       string `json:"path" jsonschema:"Path to the raw sprite strip PNG"`
+	Cols       int    `json:"cols" jsonschema:"Grid columns in this strip"`
+	Rows       int    `json:"rows" jsonschema:"Grid rows in this strip"`
+	Tag        string `json:"tag,omitempty" jsonschema:"Optional animation tag name for this strip (e.g. idle, run, attack)"`
+	DurationMs int    `json:"durationMs,omitempty" jsonschema:"Optional per-frame duration in milliseconds for this strip"`
+	Loop       string `json:"loop,omitempty" jsonschema:"Optional loop direction (forward, reverse, pingpong)"`
+}
+
 // NormalizeOptionsInput configures AI sprite grid chroma-key normalization and alignment.
 type NormalizeOptionsInput struct {
 	FilePaths       []string
+	Inputs          []NormalizeStripInput
+	BaseDir         string
 	FrameWidth      int
 	FrameHeight     int
 	Cols            int
 	Rows            int
 	Tolerance       int
 	HasTolerance    bool
+	ChromaKey       string
+	PixelArt        bool
 	Center          bool
 	Ground          bool
 	Pad             int
@@ -227,6 +250,16 @@ func loadImageFile(path string) (image.Image, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, fmt.Errorf("decode image header %q: %w", path, err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxSpriteImageDim || cfg.Height > maxSpriteImageDim || int64(cfg.Width)*int64(cfg.Height) > maxSpriteImagePixels {
+		return nil, fmt.Errorf("image %q dimensions %dx%d exceed maximum allowed limit (%dx%d / %d pixels)", path, cfg.Width, cfg.Height, maxSpriteImageDim, maxSpriteImageDim, maxSpriteImagePixels)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind image %q: %w", path, err)
+	}
 	img, _, err := image.Decode(f)
 	return img, err
 }
@@ -426,18 +459,68 @@ func Compile(opts CompileOptions) (SynthReport, error) {
 	var spec *SpriteSpec
 	var err error
 
+	baseDir := strings.TrimSpace(opts.BaseDir)
+	if baseDir != "" {
+		baseDir, err = pathjail.ValidatePath(baseDir, "")
+		if err != nil {
+			return SynthReport{}, fmt.Errorf("baseDir %q: %w", opts.BaseDir, err)
+		}
+	}
+
+	var safeFilePath string
+	if strings.TrimSpace(opts.FilePath) != "" {
+		safeFilePath, err = pathjail.ValidatePath(opts.FilePath, baseDir)
+		if err != nil {
+			return SynthReport{}, fmt.Errorf("filePath %q: %w", opts.FilePath, err)
+		}
+	}
+
+	validateOptOut := func(p, label string) (string, error) {
+		if strings.TrimSpace(p) == "" {
+			return "", nil
+		}
+		res, vErr := pathjail.ValidatePath(p, baseDir)
+		if vErr != nil {
+			return "", fmt.Errorf("%s %q: %w", label, p, vErr)
+		}
+		return res, nil
+	}
+	safeOutPng, err := validateOptOut(opts.OutPngPath, "outPngPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutJson, err := validateOptOut(opts.OutJsonPath, "outJsonPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutAse, err := validateOptOut(opts.OutAsepritePath, "outAsepritePath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutPreview, err := validateOptOut(opts.OutPreviewPath, "outPreviewPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutGifDir, err := validateOptOut(opts.OutGifDir, "outGifDir")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	if _, err := pathjail.SafeFilenamePrefix(opts.GifPrefix); err != nil {
+		return SynthReport{}, err
+	}
+
 	if strings.TrimSpace(opts.DSL) != "" {
 		spec, err = ParseSpriteDSL(opts.DSL)
 		if err != nil {
 			return SynthReport{}, err
 		}
-		if strings.TrimSpace(opts.BaseDir) != "" {
-			spec.BaseDir = opts.BaseDir
-		} else if strings.TrimSpace(opts.FilePath) != "" {
-			spec.BaseDir = filepath.Dir(opts.FilePath)
+		if baseDir != "" {
+			spec.BaseDir = baseDir
+		} else if safeFilePath != "" {
+			spec.BaseDir = filepath.Dir(safeFilePath)
 		}
-	} else if strings.TrimSpace(opts.FilePath) != "" {
-		spec, err = LoadSpriteFile(opts.FilePath)
+	} else if safeFilePath != "" {
+		spec, err = LoadSpriteFile(safeFilePath)
 		if err != nil {
 			return SynthReport{}, err
 		}
@@ -450,57 +533,100 @@ func Compile(opts CompileOptions) (SynthReport, error) {
 		return SynthReport{}, err
 	}
 
-	if opts.OutPngPath != "" || opts.OutJsonPath != "" {
-		if err := ExportPNGSheet(opts.OutPngPath, opts.OutJsonPath, cs); err != nil {
+	valRep := ValidateSprite(cs)
+	if !valRep.Passed {
+		// Do not write broken artifacts to disk when QA validation fails.
+		return buildSynthReport(cs, valRep, "", "", nil), nil
+	}
+
+	if safeOutPng != "" || safeOutJson != "" {
+		if err := ExportPNGSheet(safeOutPng, safeOutJson, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
-	if opts.OutAsepritePath != "" {
-		if err := ExportAseprite(opts.OutAsepritePath, cs); err != nil {
+	if safeOutAse != "" {
+		if err := ExportAseprite(safeOutAse, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
 	effScale := resolveEffectiveScale(opts.Scale, cs.FrameW, cs.FrameH)
-	if opts.OutPreviewPath != "" {
-		if err := ExportPreviewPNG(opts.OutPreviewPath, effScale, cs); err != nil {
+	if safeOutPreview != "" {
+		if err := ExportPreviewPNG(safeOutPreview, effScale, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
 	var gifPaths []string
-	if opts.OutGifDir != "" {
+	if safeOutGifDir != "" {
 		prefix := opts.GifPrefix
 		if prefix == "" {
-			if opts.FilePath != "" {
-				prefix = strings.TrimSuffix(filepath.Base(opts.FilePath), filepath.Ext(opts.FilePath))
+			if safeFilePath != "" {
+				prefix = strings.TrimSuffix(filepath.Base(safeFilePath), filepath.Ext(safeFilePath))
 			} else if cs.Title != "" {
 				prefix = strings.ToLower(strings.ReplaceAll(cs.Title, " ", "_"))
 			} else {
 				prefix = "sprite"
 			}
 		}
-		gifPaths, err = ExportTagGIFs(opts.OutGifDir, prefix, effScale, cs)
+		gifPaths, err = ExportTagGIFs(safeOutGifDir, prefix, effScale, cs)
 		if err != nil {
 			return SynthReport{}, err
 		}
 	}
 
-	valRep := ValidateSprite(cs)
-	return buildSynthReport(cs, valRep, opts.OutPngPath, opts.OutAsepritePath, gifPaths), nil
+	return buildSynthReport(cs, valRep, safeOutPng, safeOutAse, gifPaths), nil
 }
 
 // Normalize strips chroma-key backgrounds, aligns frames, and exports normalized sprite assets.
 func Normalize(opts NormalizeOptionsInput) (SynthReport, error) {
-	if len(opts.FilePaths) == 0 {
-		return SynthReport{}, fmt.Errorf("missing input raw sprite sheet image path(s)")
+	if len(opts.Inputs) == 0 && len(opts.FilePaths) == 0 {
+		return SynthReport{}, fmt.Errorf("missing input raw sprite sheet image path(s) or inputs manifest")
 	}
 
-	srcImgs := make([]image.Image, 0, len(opts.FilePaths))
-	for _, p := range opts.FilePaths {
-		img, err := loadImageFile(p)
+	baseDir := strings.TrimSpace(opts.BaseDir)
+	if baseDir != "" {
+		var err error
+		baseDir, err = pathjail.ValidatePath(baseDir, "")
 		if err != nil {
-			return SynthReport{}, fmt.Errorf("read image %q: %w", p, err)
+			return SynthReport{}, fmt.Errorf("baseDir %q: %w", opts.BaseDir, err)
 		}
-		srcImgs = append(srcImgs, img)
+	}
+
+	validateOptOut := func(p, label string) (string, error) {
+		if strings.TrimSpace(p) == "" {
+			return "", nil
+		}
+		res, vErr := pathjail.ValidatePath(p, baseDir)
+		if vErr != nil {
+			return "", fmt.Errorf("%s %q: %w", label, p, vErr)
+		}
+		return res, nil
+	}
+	safeOutPng, err := validateOptOut(opts.OutPngPath, "outPngPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutJson, err := validateOptOut(opts.OutJsonPath, "outJsonPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutSprite, err := validateOptOut(opts.OutSpritePath, "outSpritePath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutAse, err := validateOptOut(opts.OutAsepritePath, "outAsepritePath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutPreview, err := validateOptOut(opts.OutPreviewPath, "outPreviewPath")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	safeOutGifDir, err := validateOptOut(opts.OutGifDir, "outGifDir")
+	if err != nil {
+		return SynthReport{}, err
+	}
+	if _, err := pathjail.SafeFilenamePrefix(opts.GifPrefix); err != nil {
+		return SynthReport{}, err
 	}
 
 	durMs := opts.DurationMs
@@ -516,16 +642,6 @@ func Normalize(opts NormalizeOptionsInput) (SynthReport, error) {
 		parsedTags = append(parsedTags, ct)
 	}
 
-	fw, fh := opts.FrameWidth, opts.FrameHeight
-	if opts.Cols <= 0 && opts.Rows <= 0 {
-		if fw <= 0 {
-			fw = 32
-		}
-		if fh <= 0 {
-			fh = 32
-		}
-	}
-
 	tol := 18
 	if opts.HasTolerance {
 		tol = max(0, min(opts.Tolerance, 255))
@@ -535,65 +651,136 @@ func Normalize(opts NormalizeOptionsInput) (SynthReport, error) {
 		pad = max(0, opts.Pad)
 	}
 
-	stem := strings.TrimSuffix(filepath.Base(opts.FilePaths[0]), filepath.Ext(opts.FilePaths[0]))
-	cs, err := NormalizeMultiSpriteSheets(srcImgs, NormalizeOptions{
-		Title:           stem,
-		FrameWidth:      fw,
-		FrameHeight:     fh,
-		GridCols:        opts.Cols,
-		GridRows:        opts.Rows,
-		ColorTolerance:  uint8(tol),
-		AutoCenterX:     opts.Center,
-		GroundBottom:    opts.Ground,
-		BottomPadding:   pad,
-		DefaultDuration: durMs,
-		Tags:            parsedTags,
-	})
+	var cs *CompiledSprite
+	var stem string
+
+	if len(opts.Inputs) > 0 {
+		strips := make([]NormalizeStripSource, 0, len(opts.Inputs))
+		for i, inp := range opts.Inputs {
+			safeIn, err := pathjail.ValidatePath(inp.Path, baseDir)
+			if err != nil {
+				return SynthReport{}, fmt.Errorf("inputs[%d].path %q: %w", i, inp.Path, err)
+			}
+			img, err := loadImageFile(safeIn)
+			if err != nil {
+				return SynthReport{}, fmt.Errorf("read image %q: %w", safeIn, err)
+			}
+			if i == 0 {
+				stem = strings.TrimSuffix(filepath.Base(safeIn), filepath.Ext(safeIn))
+			}
+			strips = append(strips, NormalizeStripSource{
+				Image:      img,
+				Cols:       inp.Cols,
+				Rows:       inp.Rows,
+				Tag:        inp.Tag,
+				DurationMs: inp.DurationMs,
+				Loop:       inp.Loop,
+			})
+		}
+		if safeOutPng != "" {
+			stem = strings.TrimSuffix(filepath.Base(safeOutPng), filepath.Ext(safeOutPng))
+		}
+		cs, err = NormalizeStripSheets(strips, NormalizeOptions{
+			Title:           stem,
+			FrameWidth:      opts.FrameWidth,
+			FrameHeight:     opts.FrameHeight,
+			ColorTolerance:  uint8(tol),
+			ChromaKey:       opts.ChromaKey,
+			PixelArt:        opts.PixelArt,
+			AutoCenterX:     opts.Center,
+			GroundBottom:    opts.Ground,
+			BottomPadding:   pad,
+			DefaultDuration: durMs,
+			Tags:            parsedTags,
+		})
+	} else {
+		srcImgs := make([]image.Image, 0, len(opts.FilePaths))
+		for i, p := range opts.FilePaths {
+			safeIn, err := pathjail.ValidatePath(p, baseDir)
+			if err != nil {
+				return SynthReport{}, fmt.Errorf("filePaths[%d] %q: %w", i, p, err)
+			}
+			img, err := loadImageFile(safeIn)
+			if err != nil {
+				return SynthReport{}, fmt.Errorf("read image %q: %w", safeIn, err)
+			}
+			if i == 0 {
+				stem = strings.TrimSuffix(filepath.Base(safeIn), filepath.Ext(safeIn))
+			}
+			srcImgs = append(srcImgs, img)
+		}
+
+		fw, fh := opts.FrameWidth, opts.FrameHeight
+		if opts.Cols <= 0 && opts.Rows <= 0 {
+			if fw <= 0 {
+				fw = 32
+			}
+			if fh <= 0 {
+				fh = 32
+			}
+		}
+
+		cs, err = NormalizeMultiSpriteSheets(srcImgs, NormalizeOptions{
+			Title:           stem,
+			FrameWidth:      fw,
+			FrameHeight:     fh,
+			GridCols:        opts.Cols,
+			GridRows:        opts.Rows,
+			ColorTolerance:  uint8(tol),
+			ChromaKey:       opts.ChromaKey,
+			PixelArt:        opts.PixelArt,
+			AutoCenterX:     opts.Center,
+			GroundBottom:    opts.Ground,
+			BottomPadding:   pad,
+			DefaultDuration: durMs,
+			Tags:            parsedTags,
+		})
+	}
 	if err != nil {
 		return SynthReport{}, err
 	}
 
 	effScale := resolveEffectiveScale(opts.Scale, cs.FrameW, cs.FrameH)
-	if opts.OutPngPath != "" || opts.OutJsonPath != "" {
-		if err := ExportPNGSheet(opts.OutPngPath, opts.OutJsonPath, cs); err != nil {
+	if safeOutPng != "" || safeOutJson != "" {
+		if err := ExportPNGSheet(safeOutPng, safeOutJson, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
 
-	spriteOutPath := opts.OutSpritePath
-	if spriteOutPath == "" && opts.OutPngPath != "" && !strings.HasPrefix(filepath.Clean(opts.OutPngPath), filepath.Clean(os.TempDir())) {
-		ext := filepath.Ext(opts.OutPngPath)
-		spriteOutPath = strings.TrimSuffix(opts.OutPngPath, ext) + ".sprite"
+	spriteOutPath := safeOutSprite
+	if spriteOutPath == "" && safeOutPng != "" && !strings.HasPrefix(filepath.Clean(safeOutPng), filepath.Clean(os.TempDir())) {
+		ext := filepath.Ext(safeOutPng)
+		spriteOutPath = strings.TrimSuffix(safeOutPng, ext) + ".sprite"
 	}
-	if spriteOutPath != "" && opts.OutPngPath != "" {
-		if err := ExportSpriteContainer(spriteOutPath, filepath.Base(opts.OutPngPath), cs); err != nil {
+	if spriteOutPath != "" && safeOutPng != "" {
+		if err := ExportSpriteContainer(spriteOutPath, filepath.Base(safeOutPng), cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
-	if opts.OutAsepritePath != "" {
-		if err := ExportAseprite(opts.OutAsepritePath, cs); err != nil {
+	if safeOutAse != "" {
+		if err := ExportAseprite(safeOutAse, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
-	if opts.OutPreviewPath != "" {
-		if err := ExportPreviewPNG(opts.OutPreviewPath, effScale, cs); err != nil {
+	if safeOutPreview != "" {
+		if err := ExportPreviewPNG(safeOutPreview, effScale, cs); err != nil {
 			return SynthReport{}, err
 		}
 	}
 	var gifPaths []string
-	if opts.OutGifDir != "" {
+	if safeOutGifDir != "" {
 		prefix := opts.GifPrefix
 		if prefix == "" {
 			prefix = stem
 		}
-		gifPaths, err = ExportTagGIFs(opts.OutGifDir, prefix, effScale, cs)
+		gifPaths, err = ExportTagGIFs(safeOutGifDir, prefix, effScale, cs)
 		if err != nil {
 			return SynthReport{}, err
 		}
 	}
 
 	valRep := ValidateSprite(cs)
-	return buildSynthReport(cs, valRep, opts.OutPngPath, opts.OutAsepritePath, gifPaths), nil
+	return buildSynthReport(cs, valRep, safeOutPng, safeOutAse, gifPaths), nil
 }
 
 // ExtractPalette extracts up to maxRamps 4-step material shading ramps from a reference image.

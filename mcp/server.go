@@ -37,52 +37,27 @@ const (
 	playtestCapturePattern = "playtest://captures/{captureId}/{filename}"
 )
 
-var version = "0.6.1"
-
-// SoundPresetsInput accepts no required arguments.
-type SoundPresetsInput struct{}
-
-// SoundPresetsOutput bundles both SFX and music preset catalogs.
-type SoundPresetsOutput struct {
-	SFXPresets   []sfx.PresetInfo     `json:"sfxPresets"`
-	MusicPresets music.PresetsCatalog `json:"musicPresets"`
-}
+var version = "0.7.0"
 
 // MusicSynthesizeInput defines arguments for the music_synthesize tool.
 type MusicSynthesizeInput struct {
-	DSL          string   `json:"dsl,omitempty" jsonschema:"Inline .music DSL text"`
-	FilePath     string   `json:"filePath,omitempty" jsonschema:"Path to a .music file on disk used when dsl is omitted"`
-	Apple        bool     `json:"apple,omitempty" jsonschema:"Render using macOS Apple CoreAudio real instruments"`
-	SoloTracks   []string `json:"soloTracks,omitempty" jsonschema:"Optional list of track names to solo in the mixed output"`
-	MuteTracks   []string `json:"muteTracks,omitempty" jsonschema:"Optional list of track names to mute in the mixed output"`
-	OutWavPath   string   `json:"outWavPath,omitempty" jsonschema:"Optional output path to write the synthesized 16-bit 44.1 kHz stereo WAV file"`
-	OutStemsPath string   `json:"outStemsPath,omitempty" jsonschema:"Optional output path to write the packed binary per-track stems file"`
-}
-
-// MusicValidateInput defines arguments for the music_validate tool.
-type MusicValidateInput struct {
-	DSL            string  `json:"dsl,omitempty" jsonschema:"Inline .music DSL text"`
-	FilePath       string  `json:"filePath,omitempty" jsonschema:"Path to a .music file on disk used when dsl is omitted"`
-	MinChannels    int     `json:"minChannels,omitempty" jsonschema:"Minimum required channels for production BGM (default 8)"`
-	MinDurationSec float64 `json:"minDurationSec,omitempty" jsonschema:"Minimum required duration in seconds for production BGM (default 30)"`
+	DSL            string   `json:"dsl,omitempty" jsonschema:"Inline .music DSL text"`
+	FilePath       string   `json:"filePath,omitempty" jsonschema:"Path to a .music file on disk used when dsl is omitted"`
+	Apple          bool     `json:"apple,omitempty" jsonschema:"Render using macOS Apple CoreAudio real instruments"`
+	SoloTracks     []string `json:"soloTracks,omitempty" jsonschema:"Optional list of track names to solo in the mixed output"`
+	MuteTracks     []string `json:"muteTracks,omitempty" jsonschema:"Optional list of track names to mute in the mixed output"`
+	OutWavPath     string   `json:"outWavPath,omitempty" jsonschema:"Optional output path to write the synthesized 16-bit 44.1 kHz stereo WAV file"`
+	OutStemsPath   string   `json:"outStemsPath,omitempty" jsonschema:"Optional output path to write the packed binary per-track stems file"`
+	MinChannels    int      `json:"minChannels,omitempty" jsonschema:"Optional minimum required channels for production BGM validation"`
+	MinDurationSec float64  `json:"minDurationSec,omitempty" jsonschema:"Optional minimum required duration in seconds for production BGM validation"`
 }
 
 // SFXSynthesizeInput defines arguments for the sfx_synthesize tool.
 type SFXSynthesizeInput struct {
-	DSL        string `json:"dsl,omitempty" jsonschema:"Inline .sfx DSL text"`
+	DSL        string `json:"dsl,omitempty" jsonschema:"Inline .sfx DSL text (single cue or multi-cue sfx \"<name>\" { ... } bank)"`
 	FilePath   string `json:"filePath,omitempty" jsonschema:"Path to a .sfx file on disk used when dsl is omitted"`
-	OutWavPath string `json:"outWavPath,omitempty" jsonschema:"Optional output path to write the synthesized 16-bit 44.1 kHz stereo WAV file"`
-}
-
-// SpriteInspectInput defines arguments for the sprite_inspect tool.
-type SpriteInspectInput struct {
-	FilePath    string `json:"filePath" jsonschema:"Path to a .sprite, .aseprite, .ase, or .png sprite file"`
-	FrameWidth  int    `json:"frameWidth,omitempty" jsonschema:"Optional explicit frame width in pixels"`
-	FrameHeight int    `json:"frameHeight,omitempty" jsonschema:"Optional explicit frame height in pixels"`
-	Cols        int    `json:"cols,omitempty" jsonschema:"Optional explicit grid column count"`
-	Rows        int    `json:"rows,omitempty" jsonschema:"Optional explicit grid row count"`
-	JsonPath    string `json:"jsonPath,omitempty" jsonschema:"Optional companion Aseprite JSON manifest path"`
-	OutPngPath  string `json:"outPngPath,omitempty" jsonschema:"Optional output path to export the rendered PNG sprite sheet"`
+	OutWavPath string `json:"outWavPath,omitempty" jsonschema:"Optional output path to write a single synthesized 16-bit 44.1 kHz stereo WAV file"`
+	OutDir     string `json:"outDir,omitempty" jsonschema:"Optional output directory to write <name>.wav files for multi-cue sfx banks"`
 }
 
 // SpriteCompileInput defines arguments for the sprite_compile tool.
@@ -101,32 +76,29 @@ type SpriteCompileInput struct {
 
 // SpriteNormalizeInput defines arguments for the sprite_normalize tool.
 type SpriteNormalizeInput struct {
-	FilePath        string   `json:"filePath,omitempty" jsonschema:"Single input sprite sheet PNG path"`
-	FilePaths       []string `json:"filePaths,omitempty" jsonschema:"One or more input sprite sheet PNG paths to stitch and normalize"`
-	FrameWidth      int      `json:"frameWidth,omitempty" jsonschema:"Target frame width in pixels"`
-	FrameHeight     int      `json:"frameHeight,omitempty" jsonschema:"Target frame height in pixels"`
-	Cols            int      `json:"cols,omitempty" jsonschema:"Grid columns in each input image"`
-	Rows            int      `json:"rows,omitempty" jsonschema:"Grid rows in each input image"`
-	Tolerance       *int     `json:"tolerance,omitempty" jsonschema:"Background color key Manhattan tolerance (0 to 255, default 18)"`
-	Center          *bool    `json:"center,omitempty" jsonschema:"Auto-center each frame horizontally (default true)"`
-	Ground          *bool    `json:"ground,omitempty" jsonschema:"Ground each frame bottom edge to frameHeight minus pad (default false)"`
-	Pad             *int     `json:"pad,omitempty" jsonschema:"Bottom padding in pixels when ground is true (default 2)"`
-	DurationMs      int      `json:"durationMs,omitempty" jsonschema:"Default frame duration in milliseconds (default 100)"`
-	Tags            []string `json:"tags,omitempty" jsonschema:"Animation tag specs formatted as name:from:to[:duration_ms[:loop]]"`
-	OutPngPath      string   `json:"outPngPath,omitempty" jsonschema:"Optional output path for the normalized PNG sprite sheet"`
-	OutJsonPath     string   `json:"outJsonPath,omitempty" jsonschema:"Optional output path for the Aseprite JSON manifest"`
-	OutSpritePath   string   `json:"outSpritePath,omitempty" jsonschema:"Optional output path for the generated .sprite container file"`
-	OutAsepritePath string   `json:"outAsepritePath,omitempty" jsonschema:"Optional output path for the binary .aseprite file"`
-	OutPreviewPath  string   `json:"outPreviewPath,omitempty" jsonschema:"Optional output path for a magnified preview PNG"`
-	OutGifDir       string   `json:"outGifDir,omitempty" jsonschema:"Optional output directory for per-tag animated GIF motion previews"`
-	GifPrefix       string   `json:"gifPrefix,omitempty" jsonschema:"Optional filename prefix for exported GIF previews"`
-	Scale           int      `json:"scale,omitempty" jsonschema:"Magnification scale for preview and GIF exports"`
-}
-
-// SpriteExtractPaletteInput defines arguments for the sprite_extract_palette tool.
-type SpriteExtractPaletteInput struct {
-	FilePath string `json:"filePath" jsonschema:"Path to a reference PNG or JPEG character sheet image"`
-	NumRamps int    `json:"numRamps,omitempty" jsonschema:"Maximum number of 4-step material ramps to extract (1 to 12, default 4)"`
+	FilePath        string                       `json:"filePath,omitempty" jsonschema:"Single input sprite sheet PNG path"`
+	FilePaths       []string                     `json:"filePaths,omitempty" jsonschema:"One or more uniform-grid input sprite sheet PNG paths to stitch and normalize"`
+	Inputs          []sprite.NormalizeStripInput `json:"inputs,omitempty" jsonschema:"Heterogeneous per-action strip manifest [{path, cols, rows, tag, durationMs, loop}] to stitch into one Master Atlas"`
+	FrameWidth      int                          `json:"frameWidth,omitempty" jsonschema:"Target frame width in pixels"`
+	FrameHeight     int                          `json:"frameHeight,omitempty" jsonschema:"Target frame height in pixels"`
+	Cols            int                          `json:"cols,omitempty" jsonschema:"Grid columns in each input image (when using filePath/filePaths)"`
+	Rows            int                          `json:"rows,omitempty" jsonschema:"Grid rows in each input image (when using filePath/filePaths)"`
+	Tolerance       *int                         `json:"tolerance,omitempty" jsonschema:"Background color key Manhattan tolerance (0 to 255, default 18)"`
+	ChromaKey       string                       `json:"chromaKey,omitempty" jsonschema:"Optional explicit background chroma-key hex color (e.g. #00FF00, #FF00FF, #0000FF, #FF6600)"`
+	PixelArt        bool                         `json:"pixelArt,omitempty" jsonschema:"Enable contrast-preserving (eye-preserving) pixel-art downsampling"`
+	Center          *bool                        `json:"center,omitempty" jsonschema:"Anchor each frame horizontally to core torso mass (default true)"`
+	Ground          *bool                        `json:"ground,omitempty" jsonschema:"Ground each frame bottom edge to frameHeight minus pad (default false)"`
+	Pad             *int                         `json:"pad,omitempty" jsonschema:"Bottom padding in pixels when ground is true (default 2)"`
+	DurationMs      int                          `json:"durationMs,omitempty" jsonschema:"Default frame duration in milliseconds (default 100)"`
+	Tags            []string                     `json:"tags,omitempty" jsonschema:"Animation tag specs formatted as name:from:to[:duration_ms[:loop]]"`
+	OutPngPath      string                       `json:"outPngPath,omitempty" jsonschema:"Optional output path for the normalized PNG sprite sheet"`
+	OutJsonPath     string                       `json:"outJsonPath,omitempty" jsonschema:"Optional output path for the standard Aseprite JSON manifest"`
+	OutSpritePath   string                       `json:"outSpritePath,omitempty" jsonschema:"Optional output path for the generated .sprite container file"`
+	OutAsepritePath string                       `json:"outAsepritePath,omitempty" jsonschema:"Optional output path for the binary .aseprite file"`
+	OutPreviewPath  string                       `json:"outPreviewPath,omitempty" jsonschema:"Optional output path for a magnified QA preview PNG with red baseline and anchor crosshairs"`
+	OutGifDir       string                       `json:"outGifDir,omitempty" jsonschema:"Optional output directory for per-tag animated GIF motion previews"`
+	GifPrefix       string                       `json:"gifPrefix,omitempty" jsonschema:"Optional filename prefix for exported GIF previews"`
+	Scale           int                          `json:"scale,omitempty" jsonschema:"Magnification scale for preview and GIF exports"`
 }
 
 // ImageGenerateInput defines arguments for the image_generate tool.
@@ -135,15 +107,13 @@ type ImageGenerateInput struct {
 	Model         string   `json:"model,omitempty" jsonschema:"Image model ID or alias such as nano-banana-2.1 (default), nano-banana-2, nano-banana-2-lite, or nano-banana-pro"`
 	AspectRatio   string   `json:"aspectRatio,omitempty" jsonschema:"Output aspect ratio (1:1 default, 1:4, 1:8, 2:3, 3:2, 3:4, 4:1, 4:3, 4:5, 5:4, 8:1, 9:16, 16:9, or 21:9)"`
 	Resolution    string   `json:"resolution,omitempty" jsonschema:"Output image resolution (512px on nano-banana-2 only, 1K default, 2K, or 4K)"`
-	APIMode       string   `json:"apiMode,omitempty" jsonschema:"API transport mode (interactions by default, or models)"`
+	APIMode       string   `json:"apiMode,omitempty" jsonschema:"API transport mode (models by default, or interactions)"`
 	InputImages   []string `json:"inputImages,omitempty" jsonschema:"Optional list of up to 14 local reference image paths (.png, .jpg, .jpeg, .webp, .heic, or .heif)"`
 	ThinkingLevel string   `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking depth (minimal, medium on nano-banana-2.1 only, or high)"`
 	Search        bool     `json:"search,omitempty" jsonschema:"Enable Google Web Search grounding (unsupported on nano-banana-2-lite)"`
 	ImageSearch   bool     `json:"imageSearch,omitempty" jsonschema:"Enable Google Web and Image Search grounding (nano-banana-2.1 and nano-banana-2 only)"`
 	OutPath       string   `json:"outPath" jsonschema:"Output file path where the generated image will be written"`
 	Enterprise    bool     `json:"enterprise,omitempty" jsonschema:"Force Vertex AI or Gemini Enterprise Application Default Credentials"`
-	Project       string   `json:"project,omitempty" jsonschema:"Optional Google Cloud project ID for Vertex AI or Gemini Enterprise"`
-	Location      string   `json:"location,omitempty" jsonschema:"Optional Google Cloud location for Vertex AI or Gemini Enterprise (defaults to global)"`
 }
 
 // MusicGenerateInput defines arguments for the music_generate tool.
@@ -153,11 +123,9 @@ type MusicGenerateInput struct {
 	Format        string   `json:"format,omitempty" jsonschema:"Audio container format (mp3 or wav; inferred from outPath extension when omitted; wav requires lyria-3.5 and interactions mode)"`
 	APIMode       string   `json:"apiMode,omitempty" jsonschema:"API transport mode (interactions by default, or models)"`
 	InputImages   []string `json:"inputImages,omitempty" jsonschema:"Optional list of up to 10 local reference image paths for visual mood inspiration"`
-	OutPath       string   `json:"outPath" jsonschema:"Output audio file path where the generated music will be written"`
+	OutPath       string   `json:"outPath" jsonschema:"Output audio file path (.wav or .mp3) where the generated music will be written"`
 	OutLyricsPath string   `json:"outLyricsPath,omitempty" jsonschema:"Optional file path to save generated lyrics and song structure text"`
 	Enterprise    bool     `json:"enterprise,omitempty" jsonschema:"Force Vertex AI or Gemini Enterprise Application Default Credentials"`
-	Project       string   `json:"project,omitempty" jsonschema:"Optional Google Cloud project ID for Vertex AI or Gemini Enterprise"`
-	Location      string   `json:"location,omitempty" jsonschema:"Optional Google Cloud location for Vertex AI or Gemini Enterprise (defaults to global)"`
 }
 
 // OpenPlaytestInput defines optional arguments for opening or updating the Playtest UI pane.
@@ -326,62 +294,38 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "sound_presets",
-		Description: "List built-in SFX archetype presets, music wave types, YM2612 FM patches, and classical tempo markings",
-		Meta:        modelOnlyMeta,
-	}, handleSoundPresets)
-
-	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_synthesize",
-		Description: "Synthesize and analyze a .music DSL score to 16-bit 44.1 kHz stereo WAV and optional per-track binary stems",
+		Description: "Synthesize, validate, and analyze a .music DSL score to sample-exact 16-bit 44.1 kHz stereo WAV and optional per-track binary stems",
 		Meta:        modelOnlyMeta,
 	}, handleMusicSynthesize)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "music_validate",
-		Description: "Validate a .music DSL score against production BGM music theory, consonance, drift, channel count, and duration rules",
-		Meta:        modelOnlyMeta,
-	}, handleMusicValidate)
-
-	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sfx_synthesize",
-		Description: "Synthesize and validate a .sfx DSL sound effect cue to 16-bit 44.1 kHz stereo WAV",
+		Description: "Synthesize and validate a .sfx DSL sound effect cue or multi-cue sfx bank to 16-bit 44.1 kHz stereo WAV files",
 		Meta:        modelOnlyMeta,
 	}, handleSFXSynthesize)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "sprite_inspect",
-		Description: "Inspect a .sprite container, binary .aseprite/.ase file, or .png sprite sheet and optionally export a rendered PNG",
-		Meta:        modelOnlyMeta,
-	}, handleSpriteInspect)
-
-	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_compile",
-		Description: "Compile a .sprite DSL specification and optionally export packed PNG sheets, Aseprite binaries, JSON manifests, previews, and GIFs",
+		Description: "Compile a .sprite DSL specification and optionally export packed PNG sheets, Aseprite binaries, standard Aseprite JSON manifests, previews, and GIFs",
 		Meta:        modelOnlyMeta,
 	}, handleSpriteCompile)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "sprite_normalize",
-		Description: "Strip chroma-key backgrounds, center and ground frames, and export normalized PNG, JSON, .sprite, .aseprite, and GIF sprite sheets",
+		Description: "Strip chroma-key backgrounds with exterior border flood-fill, anchor torso/feet, stitch per-action strips, and export normalized PNG, Aseprite JSON, .sprite, .aseprite, preview, and GIF sheets",
 		Meta:        modelOnlyMeta,
 	}, handleSpriteNormalize)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "sprite_extract_palette",
-		Description: "Extract 4-step material shading ramps from a reference character sheet image as .sprite DSL ramp directives",
-		Meta:        modelOnlyMeta,
-	}, handleSpriteExtractPalette)
-
-	mcp.AddTool(server, &mcp.Tool{
 		Name:        "image_generate",
-		Description: "Generate or edit game images, character sheets, and chroma-key sprite grids using Google Nano Banana models",
+		Description: "Generate or edit game images, character sheets, parallax planes, and chroma-key sprite strips using Google Nano Banana models",
 		Meta:        modelOnlyMeta,
 	}, handleImageGenerate)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_generate",
-		Description: "Generate 44.1 kHz stereo songs, instrumental loops, and soundtracks using Google Lyria 3 models",
+		Description: "Generate 44.1 kHz stereo songs, instrumental tracks, and soundtracks using Google Lyria 3 models",
 		Meta:        modelOnlyMeta,
 	}, handleMusicGenerate)
 
@@ -425,32 +369,31 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 	return server
 }
 
-func handleSoundPresets(_ context.Context, _ *mcp.CallToolRequest, _ SoundPresetsInput) (*mcp.CallToolResult, SoundPresetsOutput, error) {
-	sfxCatalog := sfx.BuildPresetsCatalog()
-	if sfxCatalog == nil {
-		sfxCatalog = []sfx.PresetInfo{}
-	}
-	return nil, SoundPresetsOutput{
-		SFXPresets:   sfxCatalog,
-		MusicPresets: music.BuildPresetsCatalog(),
-	}, nil
-}
-
 func handleMusicSynthesize(_ context.Context, _ *mcp.CallToolRequest, in MusicSynthesizeInput) (*mcp.CallToolResult, music.SynthReport, error) {
 	rep := music.Synthesize(music.SynthesizeOptions{
-		DSL:          in.DSL,
-		FilePath:     in.FilePath,
-		Apple:        in.Apple,
-		SoloTracks:   in.SoloTracks,
-		MuteTracks:   in.MuteTracks,
-		OutWavPath:   in.OutWavPath,
-		OutStemsPath: in.OutStemsPath,
+		DSL:            in.DSL,
+		FilePath:       in.FilePath,
+		Apple:          in.Apple,
+		SoloTracks:     in.SoloTracks,
+		MuteTracks:     in.MuteTracks,
+		OutWavPath:     in.OutWavPath,
+		OutStemsPath:   in.OutStemsPath,
+		MinChannels:    in.MinChannels,
+		MinDurationSec: in.MinDurationSec,
 	})
-	return nil, rep, nil
-}
-
-func handleMusicValidate(_ context.Context, _ *mcp.CallToolRequest, in MusicValidateInput) (*mcp.CallToolResult, music.ValidateReport, error) {
-	rep := music.Validate(in.DSL, in.FilePath, in.MinChannels, in.MinDurationSec)
+	if !rep.Passed {
+		errMsg := rep.Error
+		if errMsg == "" && len(rep.Issues) > 0 {
+			errMsg = strings.Join(rep.Issues, "; ")
+		}
+		if errMsg == "" {
+			errMsg = "music synthesis validation failed"
+		}
+		return &mcp.CallToolResult{
+			IsError: true,
+			Content: []mcp.Content{&mcp.TextContent{Text: errMsg}},
+		}, rep, nil
+	}
 	return nil, rep, nil
 }
 
@@ -459,22 +402,20 @@ func handleSFXSynthesize(_ context.Context, _ *mcp.CallToolRequest, in SFXSynthe
 		DSL:        in.DSL,
 		FilePath:   in.FilePath,
 		OutWavPath: in.OutWavPath,
+		OutDir:     in.OutDir,
 	})
-	return nil, rep, nil
-}
-
-func handleSpriteInspect(_ context.Context, _ *mcp.CallToolRequest, in SpriteInspectInput) (*mcp.CallToolResult, sprite.SynthReport, error) {
-	rep, err := sprite.Inspect(sprite.InspectOptions{
-		FilePath:    in.FilePath,
-		FrameWidth:  in.FrameWidth,
-		FrameHeight: in.FrameHeight,
-		Cols:        in.Cols,
-		Rows:        in.Rows,
-		JsonPath:    in.JsonPath,
-		OutPngPath:  in.OutPngPath,
-	})
-	if err != nil {
-		return nil, sprite.SynthReport{}, err
+	if !rep.Passed {
+		errMsg := rep.Error
+		if errMsg == "" && len(rep.Issues) > 0 {
+			errMsg = strings.Join(rep.Issues, "; ")
+		}
+		if errMsg == "" {
+			errMsg = "SFX synthesis validation failed"
+		}
+		return &mcp.CallToolResult{
+			IsError: true,
+			Content: []mcp.Content{&mcp.TextContent{Text: errMsg}},
+		}, rep, nil
 	}
 	return nil, rep, nil
 }
@@ -532,12 +473,15 @@ func handleSpriteNormalize(_ context.Context, _ *mcp.CallToolRequest, in SpriteN
 
 	rep, err := sprite.Normalize(sprite.NormalizeOptionsInput{
 		FilePaths:       filePaths,
+		Inputs:          in.Inputs,
 		FrameWidth:      in.FrameWidth,
 		FrameHeight:     in.FrameHeight,
 		Cols:            in.Cols,
 		Rows:            in.Rows,
 		Tolerance:       tol,
 		HasTolerance:    hasTol,
+		ChromaKey:       in.ChromaKey,
+		PixelArt:        in.PixelArt,
 		Center:          center,
 		Ground:          ground,
 		Pad:             pad,
@@ -555,14 +499,6 @@ func handleSpriteNormalize(_ context.Context, _ *mcp.CallToolRequest, in SpriteN
 	})
 	if err != nil {
 		return nil, sprite.SynthReport{}, err
-	}
-	return nil, rep, nil
-}
-
-func handleSpriteExtractPalette(_ context.Context, _ *mcp.CallToolRequest, in SpriteExtractPaletteInput) (*mcp.CallToolResult, sprite.PaletteReport, error) {
-	rep, err := sprite.ExtractPalette(in.FilePath, in.NumRamps)
-	if err != nil {
-		return nil, sprite.PaletteReport{}, err
 	}
 	return nil, rep, nil
 }
@@ -598,8 +534,6 @@ func handleImageGenerate(ctx context.Context, req *mcp.CallToolRequest, in Image
 		OutPath:       in.OutPath,
 		Auth: media.AuthOptions{
 			Enterprise: in.Enterprise,
-			Project:    in.Project,
-			Location:   in.Location,
 		},
 	})
 	if err != nil {
@@ -621,8 +555,6 @@ func handleMusicGenerate(ctx context.Context, req *mcp.CallToolRequest, in Music
 		OutLyricsPath: in.OutLyricsPath,
 		Auth: media.AuthOptions{
 			Enterprise: in.Enterprise,
-			Project:    in.Project,
-			Location:   in.Location,
 		},
 	})
 	if err != nil {
@@ -630,53 +562,6 @@ func handleMusicGenerate(ctx context.Context, req *mcp.CallToolRequest, in Music
 	}
 	reportToolProgress(ctx, req, 2, 2, "Music generation complete")
 	return nil, rep, nil
-}
-
-const sep2577ProtocolVersion = "2026-07-28"
-
-func shouldSkipListRoots(protocolVersion string) bool {
-	v := strings.TrimSpace(protocolVersion)
-	return v != "" && v >= sep2577ProtocolVersion
-}
-
-func discoverSessionRootWorkspace(ctx context.Context, req *mcp.CallToolRequest) string {
-	if req == nil || req.Session == nil {
-		return ""
-	}
-	if initParams := req.Session.InitializeParams(); initParams != nil && shouldSkipListRoots(initParams.ProtocolVersion) {
-		return ""
-	}
-	caps := req.ClientCapabilities()
-	if caps == nil || (caps.RootsV2 == nil && !caps.Roots.ListChanged) {
-		return ""
-	}
-	rootsCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
-	defer cancel()
-	rootsRes, err := req.Session.ListRoots(rootsCtx, nil)
-	if err != nil || rootsRes == nil {
-		return ""
-	}
-	firstDir := ""
-	for _, root := range rootsRes.Roots {
-		if root == nil || strings.TrimSpace(root.URI) == "" {
-			continue
-		}
-		norm, normErr := playtest.NormalizeWorkspacePath(root.URI)
-		if normErr != nil {
-			continue
-		}
-		st, statErr := os.Stat(norm)
-		if statErr != nil || !st.IsDir() {
-			continue
-		}
-		if firstDir == "" {
-			firstDir = norm
-		}
-		if playtest.HasEnclosingGoMod(norm) || len(playtest.DiscoverRunnableGoPackages(norm)) > 0 {
-			return norm
-		}
-	}
-	return firstDir
 }
 
 func resolveStoredWorkspace(svc *playtest.Service, st playtest.PersistedState, reqPkg string) (playtest.WorkspaceInfo, bool) {
@@ -717,8 +602,6 @@ func makeOpenPlaytestHandler(svc *playtest.Service) mcp.ToolHandlerFor[OpenPlayt
 			RunnerOrigin:   svc.Origin(),
 		}
 
-		sessionWS := discoverSessionRootWorkspace(ctx, req)
-
 		if reqWS != "" {
 			info, err := svc.ResolveWorkspace(reqWS, reqPkg)
 			if err != nil {
@@ -730,14 +613,6 @@ func makeOpenPlaytestHandler(svc *playtest.Service) mcp.ToolHandlerFor[OpenPlayt
 			out.HasGoMod = info.HasGoMod
 
 			_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
-		} else if sessionWS != "" {
-			if info, err := svc.ResolveWorkspace(sessionWS, reqPkg); err == nil {
-				out.Workspace = info.Workspace
-				out.Pkg = info.Pkg
-				out.Packages = info.Packages
-				out.HasGoMod = info.HasGoMod
-				_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
-			}
 		} else if info, ok := resolveStoredWorkspace(svc, st, reqPkg); ok {
 			out.Workspace = info.Workspace
 			out.Pkg = info.Pkg
@@ -786,14 +661,6 @@ func makePlaytestGetStateHandler(svc *playtest.Service) mcp.ToolHandlerFor[Playt
 			out.Pkg = info.Pkg
 			out.Packages = info.Packages
 			out.HasGoMod = info.HasGoMod
-		} else if sessionWS := discoverSessionRootWorkspace(ctx, req); sessionWS != "" {
-			if info, err := svc.ResolveWorkspace(sessionWS, ""); err == nil {
-				out.Workspace = info.Workspace
-				out.Pkg = info.Pkg
-				out.Packages = info.Packages
-				out.HasGoMod = info.HasGoMod
-				_, _ = svc.UpdatePreferences(&info.Workspace, &info.Pkg, nil, nil, nil)
-			}
 		}
 
 		return nil, out, nil

@@ -1,6 +1,6 @@
 # Music theory, arranging, and 16-bit study archetypes
 
-Practical arranging and harmonic voice-leading principles distilled from classic Mega Drive / Genesis soundtracks and enforced by `music_validate` and `music_synthesize` in the `game-studio` MCP server.
+Practical arranging and harmonic voice-leading principles distilled from classic Mega Drive / Genesis soundtracks and enforced by `music_synthesize` (with optional `minChannels` and `minDurationSec`) in the `game-studio` MCP server.
 
 ---
 

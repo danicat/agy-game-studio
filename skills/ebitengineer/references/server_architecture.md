@@ -138,7 +138,7 @@ Based directly on the GCP [gemini-cli-match3-golang Dockerfile](https://github.c
 
 ```dockerfile
 # Build stage 1: Compile the Go server and WASM
-FROM golang:1.27-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 

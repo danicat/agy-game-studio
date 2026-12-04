@@ -106,7 +106,7 @@ Durations accept milliseconds (`80ms`), seconds (`0.4s`), beats (`2b`), or music
 
 ## 4. Built-in 18 SFX archetype presets (`preset=<name>`)
 
-Inspect full preset fields at any time by calling the `sound_presets` MCP tool:
+All 18 built-in SFX archetype presets are available directly via `preset=<name>` in `.sfx` scripts passed to `sfx_synthesize`:
 
 | Preset Name | Wave | Default Sweep | Filter / Modulation | Curve | Typical Game Usage |
 | :--- | :--- | :--- | :--- | :--- | :--- |

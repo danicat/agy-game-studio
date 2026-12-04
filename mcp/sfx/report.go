@@ -17,7 +17,11 @@ package sfx
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 )
 
 // TrackMetadata describes a single polyphonic track in an SFX Score for the Sound Studio UI.
@@ -28,6 +32,19 @@ type TrackMetadata struct {
 	Volume      float64 `json:"volume"`
 	Pan         float64 `json:"pan"`
 	EventCount  int     `json:"eventCount"`
+}
+
+// CueSummary is the non-recursive per-cue QA summary emitted inside a multi-cue SynthReport.
+type CueSummary struct {
+	Passed        bool     `json:"passed"`
+	Error         string   `json:"error,omitempty"`
+	Title         string   `json:"title"`
+	DurationSec   float64  `json:"durationSec"`
+	PeakDBFS      float64  `json:"peakDBFS"`
+	RMSDBFS       float64  `json:"rmsDBFS"`
+	BoundaryClean bool     `json:"boundaryClean"`
+	Issues        []string `json:"issues"`
+	WavPath       string   `json:"wavPath,omitempty"`
 }
 
 // SynthReport is the structured result returned by Synthesize.
@@ -52,6 +69,7 @@ type SynthReport struct {
 	Issues           []string        `json:"issues"`
 	Tracks           []TrackMetadata `json:"tracks"`
 	WavPath          string          `json:"wavPath,omitempty"`
+	Cues             []CueSummary    `json:"cues,omitempty"`
 }
 
 // PresetInfo describes one built-in SFX archetype preset.
@@ -79,7 +97,9 @@ type PresetInfo struct {
 type SynthesizeOptions struct {
 	DSL        string
 	FilePath   string
+	BaseDir    string
 	OutWavPath string
+	OutDir     string
 }
 
 func safeDBFS(amp float64) float64 {
@@ -148,17 +168,204 @@ func extractTrackMetadata(score *Score) []TrackMetadata {
 	return tracks
 }
 
-// Synthesize parses, synthesizes, and validates a .sfx DSL cue, optionally writing a WAV file.
+type sfxCueBlock struct {
+	name string
+	dsl  string
+}
+
+// splitMultiCueSFX detects multi-cue `sfx "<name>" { ... }` blocks.
+// Returns (cues, true, nil) when at least one cue block is present, or (nil, false, nil) for single-cue scripts.
+func splitMultiCueSFX(dslText string) ([]sfxCueBlock, bool, error) {
+	lines := strings.Split(dslText, "\n")
+	var sharedHeader []string
+	var cues []sfxCueBlock
+
+	inCue := false
+	cueName := ""
+	var cueLines []string
+	braceDepth := 0
+
+	for idx, raw := range lines {
+		lineNum := idx + 1
+		cleaned := stripDSLComment(raw)
+		trimmed := strings.TrimSpace(cleaned)
+		if !inCue {
+			if trimmed == "" {
+				continue
+			}
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "sfx ") || strings.HasPrefix(lower, "sfx\t") {
+				rest := strings.TrimSpace(trimmed[3:])
+				openIdx := strings.IndexByte(rest, '{')
+				if openIdx < 0 {
+					return nil, true, fmt.Errorf("line %d: sfx block must open with '{'", lineNum)
+				}
+				nameRaw := strings.TrimSpace(rest[:openIdx])
+				name := unquoteDSLString(nameRaw)
+				if name == "" {
+					return nil, true, fmt.Errorf("line %d: sfx block requires a non-empty cue name", lineNum)
+				}
+				safeName, err := pathjail.SafeFilenamePrefix(name)
+				if err != nil {
+					return nil, true, fmt.Errorf("line %d: invalid sfx cue name %q: %w", lineNum, name, err)
+				}
+				inCue = true
+				cueName = safeName
+				cueLines = nil
+				braceDepth = 1
+				afterOpen := strings.TrimSpace(rest[openIdx+1:])
+				if afterOpen != "" {
+					if closeIdx := strings.IndexByte(afterOpen, '}'); closeIdx >= 0 {
+						beforeClose := strings.TrimSpace(afterOpen[:closeIdx])
+						if beforeClose != "" {
+							cueLines = append(cueLines, beforeClose)
+						}
+						inCue = false
+						braceDepth = 0
+						fullDSL := strings.Join(append(append([]string{}, sharedHeader...), cueLines...), "\n")
+						cues = append(cues, sfxCueBlock{name: cueName, dsl: fullDSL})
+					} else {
+						cueLines = append(cueLines, afterOpen)
+					}
+				}
+				continue
+			}
+			sharedHeader = append(sharedHeader, raw)
+			continue
+		}
+
+		// Inside a cue block
+		if closeIdx := strings.IndexByte(cleaned, '}'); closeIdx >= 0 {
+			beforeClose := strings.TrimSpace(cleaned[:closeIdx])
+			if beforeClose != "" {
+				cueLines = append(cueLines, beforeClose)
+			}
+			braceDepth--
+			if braceDepth == 0 {
+				inCue = false
+				fullDSL := strings.Join(append(append([]string{}, sharedHeader...), cueLines...), "\n")
+				cues = append(cues, sfxCueBlock{name: cueName, dsl: fullDSL})
+			}
+			continue
+		}
+		cueLines = append(cueLines, raw)
+	}
+
+	if inCue {
+		return nil, true, fmt.Errorf("unterminated sfx %q block (missing closing '}')", cueName)
+	}
+	if len(cues) == 0 {
+		return nil, false, nil
+	}
+	return cues, true, nil
+}
+
+// Synthesize parses, synthesizes, and validates a .sfx DSL cue (or multi-cue `sfx "<name>" { ... }` bank),
+// optionally writing WAV file(s) inside allowed workspace directories.
 func Synthesize(opts SynthesizeOptions) SynthReport {
-	var score *Score
-	var err error
+	var rawDSL string
 	if strings.TrimSpace(opts.DSL) != "" {
-		score, err = ParseDSL(opts.DSL)
+		rawDSL = opts.DSL
 	} else if strings.TrimSpace(opts.FilePath) != "" {
-		score, err = LoadDSLFile(opts.FilePath)
+		safeIn, err := pathjail.ValidatePath(opts.FilePath, opts.BaseDir)
+		if err != nil {
+			return synthErrorReport(fmt.Errorf("filePath %q: %w", opts.FilePath, err))
+		}
+		b, err := os.ReadFile(safeIn)
+		if err != nil {
+			return synthErrorReport(fmt.Errorf("read SFX DSL file %q: %w", safeIn, err))
+		}
+		rawDSL = string(b)
 	} else {
 		return synthErrorReport(fmt.Errorf("missing DSL text or filePath"))
 	}
+
+	if cues, isBatch, err := splitMultiCueSFX(rawDSL); err != nil {
+		return synthErrorReport(err)
+	} else if isBatch {
+		var safeOutDir string
+		if strings.TrimSpace(opts.OutDir) != "" {
+			d, err := pathjail.ValidatePath(opts.OutDir, opts.BaseDir)
+			if err != nil {
+				return synthErrorReport(fmt.Errorf("outDir %q: %w", opts.OutDir, err))
+			}
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return synthErrorReport(fmt.Errorf("create outDir %q: %w", d, err))
+			}
+			safeOutDir = d
+		}
+		reports := make([]CueSummary, 0, len(cues))
+		allPassed := true
+		var allIssues []string
+		var totalDur float64
+		maxPeak := -120.0
+		maxRMS := -120.0
+		for _, cue := range cues {
+			outPath := ""
+			if safeOutDir != "" {
+				outPath = filepath.Join(safeOutDir, cue.name+".wav")
+			}
+			sub := Synthesize(SynthesizeOptions{
+				DSL:        cue.dsl,
+				BaseDir:    opts.BaseDir,
+				OutWavPath: outPath,
+			})
+			title := sub.Title
+			if title == "" || title == "Untitled" {
+				title = cue.name
+			}
+			if !sub.Passed {
+				allPassed = false
+				for _, iss := range sub.Issues {
+					allIssues = append(allIssues, fmt.Sprintf("[%s] %s", cue.name, iss))
+				}
+			}
+			totalDur += sub.DurationSec
+			if sub.PeakDBFS > maxPeak {
+				maxPeak = sub.PeakDBFS
+			}
+			if sub.RMSDBFS > maxRMS {
+				maxRMS = sub.RMSDBFS
+			}
+			reports = append(reports, CueSummary{
+				Passed:        sub.Passed,
+				Error:         sub.Error,
+				Title:         title,
+				DurationSec:   sub.DurationSec,
+				PeakDBFS:      sub.PeakDBFS,
+				RMSDBFS:       sub.RMSDBFS,
+				BoundaryClean: sub.BoundaryClean,
+				Issues:        sub.Issues,
+				WavPath:       sub.WavPath,
+			})
+		}
+		if allIssues == nil {
+			allIssues = []string{}
+		}
+		return SynthReport{
+			Passed:        allPassed,
+			Title:         fmt.Sprintf("SFX Bank (%d cues)", len(reports)),
+			Type:          "sfx",
+			DurationSec:   safeRound(totalDur, 4),
+			PeakDBFS:      safeRound(maxPeak, 2),
+			RMSDBFS:       safeRound(maxRMS, 2),
+			BoundaryClean: allPassed,
+			Issues:        allIssues,
+			Tracks:        []TrackMetadata{},
+			Cues:          reports,
+		}
+	}
+
+	var safeOutWav string
+	if strings.TrimSpace(opts.OutWavPath) != "" {
+		p, err := pathjail.ValidatePath(opts.OutWavPath, opts.BaseDir)
+		if err != nil {
+			return synthErrorReport(fmt.Errorf("outWavPath %q: %w", opts.OutWavPath, err))
+		}
+		safeOutWav = p
+	}
+
+	score, err := ParseDSL(rawDSL)
 	if err != nil {
 		return synthErrorReport(err)
 	}
@@ -174,8 +381,11 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 	}
 	pcm = pcm[:len(pcm)&^3]
 
-	if opts.OutWavPath != "" {
-		if err := ExportWAV(opts.OutWavPath, pcm); err != nil {
+	if safeOutWav != "" {
+		if err := os.MkdirAll(filepath.Dir(safeOutWav), 0o755); err != nil {
+			return synthErrorReport(fmt.Errorf("create WAV directory: %w", err))
+		}
+		if err := ExportWAV(safeOutWav, pcm); err != nil {
 			return synthErrorReport(fmt.Errorf("export WAV: %w", err))
 		}
 	}
@@ -225,7 +435,7 @@ func Synthesize(opts SynthesizeOptions) SynthReport {
 		BoundaryClean:    boundaryClean,
 		Issues:           issues,
 		Tracks:           extractTrackMetadata(score),
-		WavPath:          opts.OutWavPath,
+		WavPath:          safeOutWav,
 	}
 }
 

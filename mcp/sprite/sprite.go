@@ -26,6 +26,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 )
 
 // PremultiplyRGBA converts straight 8-bit R, G, B, A channels into an
@@ -661,14 +663,15 @@ type SpriteSpec struct {
 }
 
 // CompiledTag describes a tag's frame range and metadata in a CompiledSprite.
+// Uses standard Aseprite JSON field names (from, to, direction) for goaseprite compatibility.
 type CompiledTag struct {
 	Name          string `json:"name"`
-	FromFrame     int    `json:"fromFrame"`
+	FromFrame     int    `json:"from"`
 	LoopFromFrame int    `json:"loopFromFrame,omitempty"`
-	ToFrame       int    `json:"toFrame"`
+	ToFrame       int    `json:"to"`
 	Frames        int    `json:"frames"`
 	DurationMs    int    `json:"durationMs"`
-	Loop          string `json:"loop"`
+	Loop          string `json:"direction"`
 }
 
 // PartSummary describes a part's metadata for JSON reporting.
@@ -1733,12 +1736,15 @@ func CompileSprite(spec *SpriteSpec) (*CompiledSprite, error) {
 }
 
 func compileSheetBackedSprite(spec *SpriteSpec) (*CompiledSprite, error) {
-	sheetPath := spec.SheetPath
-	if !filepath.IsAbs(sheetPath) && spec.BaseDir != "" {
-		cand := filepath.Join(spec.BaseDir, sheetPath)
-		if _, err := os.Stat(cand); err == nil {
-			sheetPath = cand
-		}
+	var sheetPath string
+	var err error
+	if spec.BaseDir != "" {
+		sheetPath, err = pathjail.ValidateSubpath(spec.BaseDir, spec.SheetPath)
+	} else {
+		sheetPath, err = pathjail.ValidatePath(spec.SheetPath, "")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sprite sheet %q: %w", spec.SheetPath, err)
 	}
 
 	var rgba *image.RGBA
@@ -1775,12 +1781,7 @@ func compileSheetBackedSprite(spec *SpriteSpec) (*CompiledSprite, error) {
 			allDurations = append(allDurations, defDur)
 		}
 	} else {
-		f, err := os.Open(sheetPath)
-		if err != nil {
-			return nil, fmt.Errorf("open sprite sheet %q: %w", spec.SheetPath, err)
-		}
-		defer func() { _ = f.Close() }()
-		srcImg, _, err := image.Decode(f)
+		srcImg, err := loadImageFile(sheetPath)
 		if err != nil {
 			return nil, fmt.Errorf("decode sprite sheet %q: %w", spec.SheetPath, err)
 		}
@@ -1832,14 +1833,8 @@ func compileSheetBackedSprite(spec *SpriteSpec) (*CompiledSprite, error) {
 			toIdx = cursor + t.Frames - 1
 			cursor = toIdx + 1
 		}
-		if fromIdx < 0 {
-			fromIdx = 0
-		}
-		if toIdx >= len(allFrames) && len(allFrames) > 0 {
-			toIdx = len(allFrames) - 1
-		}
-		if toIdx < fromIdx {
-			toIdx = fromIdx
+		if fromIdx < 0 || toIdx < fromIdx || toIdx >= len(allFrames) {
+			return nil, fmt.Errorf("tag %q frame range [%d..%d] is out of bounds for sheet with %d frames", t.Name, fromIdx, toIdx, len(allFrames))
 		}
 		for fi := fromIdx; fi <= toIdx && fi < len(allDurations); fi++ {
 			allDurations[fi] = t.DurationMs

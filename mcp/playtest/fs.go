@@ -16,11 +16,12 @@ package playtest
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 )
 
 // WorkspaceInfo summarizes a resolved Go workspace and runnable packages.
@@ -60,56 +61,14 @@ type FsList struct {
 
 // NormalizeWorkspacePath converts a local path or file:// URI into a cleaned absolute filesystem path.
 func NormalizeWorkspacePath(input string) (string, error) {
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" {
+	if strings.TrimSpace(input) == "" {
 		return "", fmt.Errorf("missing or empty \"workspace\" directory path for Go WASM compilation")
 	}
-	if strings.ContainsRune(trimmed, 0) {
-		return "", fmt.Errorf("invalid workspace path: null byte detected")
-	}
-
-	if strings.HasPrefix(trimmed, "file://") {
-		parsed, err := url.Parse(trimmed)
-		if err != nil || parsed.Scheme != "file" {
-			return "", fmt.Errorf("invalid workspace file:// URI %q", trimmed)
-		}
-		if parsed.Host != "" && parsed.Host != "localhost" {
-			return "", fmt.Errorf("invalid workspace file:// URI %q: unsupported host %q", trimmed, parsed.Host)
-		}
-		p, err := url.PathUnescape(parsed.Path)
-		if err != nil {
-			return "", fmt.Errorf("invalid workspace file:// URI %q: %w", trimmed, err)
-		}
-		if p == "" {
-			return "", fmt.Errorf("invalid workspace file:// URI %q: empty path", trimmed)
-		}
-		return filepath.Clean(p), nil
-	}
-
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "~\\") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve home directory: %w", err)
-		}
-		if trimmed == "~" {
-			return filepath.Clean(home), nil
-		}
-		trimmed = filepath.Join(home, trimmed[2:])
-	}
-
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("resolve absolute workspace path %q: %w", trimmed, err)
-	}
-	return filepath.Clean(abs), nil
+	return pathjail.NormalizePath(input, "")
 }
 
 func isWithinDir(candidate, root string) bool {
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	return pathjail.IsWithinDir(candidate, root)
 }
 
 func hasNonTestGoFile(dir string) bool {
@@ -284,9 +243,19 @@ func HasEnclosingGoMod(startDir string) bool {
 	return false
 }
 
-// ResolveWorkspace normalizes workspaceInput, discovers its main package(s), and checks for go.mod.
+// ValidateWorkspacePath ensures workspaceInput resolves inside allowed roots,
+// is not a blocked system/credential directory, and does not escape via symlinks.
+func (s *Service) ValidateWorkspacePath(workspaceInput string) (string, error) {
+	if strings.TrimSpace(workspaceInput) == "" {
+		return "", fmt.Errorf("missing or empty \"workspace\" directory path for Go WASM compilation")
+	}
+	return pathjail.ValidatePath(workspaceInput, "", s.dataDir)
+}
+
+// ResolveWorkspace normalizes workspaceInput, enforces workspace path confinement,
+// discovers its main package(s), and checks for go.mod.
 func (s *Service) ResolveWorkspace(workspaceInput, requestedPkg string) (WorkspaceInfo, error) {
-	resolvedPath, err := NormalizeWorkspacePath(workspaceInput)
+	resolvedPath, err := s.ValidateWorkspacePath(workspaceInput)
 	if err != nil {
 		return WorkspaceInfo{}, err
 	}
@@ -324,154 +293,16 @@ func (s *Service) ResolveWorkspace(workspaceInput, requestedPkg string) (Workspa
 	}, nil
 }
 
-var blockedSystemPrefixes = []string{
-	"/etc",
-	"/private/etc",
-	"/var/root",
-	"/private/var/root",
-	"/root",
-	"/proc",
-	"/sys",
-	"/dev",
-	"/system",
-	"/library",
-	"/usr",
-	"/sbin",
-	"/bin",
-	"/boot",
-	"c:/windows",
-	"c:/program files",
-	"c:/program files (x86)",
-	"c:/programdata",
-}
-
-var blockedSecretSegments = map[string]struct{}{
-	".ssh":             {},
-	".gnupg":           {},
-	".aws":             {},
-	".kube":            {},
-	".docker":          {},
-	".azure":           {},
-	".gcp":             {},
-	".npmrc":           {},
-	".netrc":           {},
-	".git-credentials": {},
-	"keychains":        {},
-}
-
 func isBlockedSystemPath(candidate string) bool {
-	cleaned := filepath.Clean(strings.TrimSpace(candidate))
-	if cleaned == "" {
-		return true
-	}
-
-	// Block filesystem root
-	if filepath.Dir(cleaned) == cleaned {
-		return true
-	}
-
-	// Block bare $HOME (both raw and symlink-resolved)
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		cleanHome := filepath.Clean(home)
-		if cleaned == cleanHome {
-			return true
-		}
-		if realHome, err := filepath.EvalSymlinks(cleanHome); err == nil && cleaned == filepath.Clean(realHome) {
-			return true
-		}
-	}
-
-	slashed := strings.ToLower(filepath.ToSlash(cleaned))
-	for _, prefix := range blockedSystemPrefixes {
-		if slashed == prefix || strings.HasPrefix(slashed, prefix+"/") {
-			return true
-		}
-	}
-
-	// Block sensitive credential/secret directories anywhere in the path
-	segments := strings.Split(slashed, "/")
-	for i, seg := range segments {
-		if _, blocked := blockedSecretSegments[seg]; blocked {
-			return true
-		}
-		if seg == ".config" && i+1 < len(segments) && segments[i+1] == "gcloud" {
-			return true
-		}
-	}
-	return false
+	return pathjail.IsBlockedSystemPath(candidate)
 }
 
-var safeHomeSubdirs = []string{
-	"projects",
-	"Projects",
-	"Documents",
-	"Desktop",
-	"Downloads",
-	"src",
-	"dev",
-	"code",
-	"go",
-	"workspace",
-	"workspaces",
-}
-
-func (s *Service) allowedFsRoots(extraWorkspace string) []string {
-	var roots []string
-	seen := make(map[string]struct{})
-	addRoot := func(p string) {
-		if strings.TrimSpace(p) == "" {
-			return
-		}
-		clean := filepath.Clean(p)
-		if isBlockedSystemPath(clean) {
-			return
-		}
-		if _, exists := seen[clean]; !exists {
-			seen[clean] = struct{}{}
-			roots = append(roots, clean)
-		}
-		if realP, err := filepath.EvalSymlinks(clean); err == nil {
-			realClean := filepath.Clean(realP)
-			if !isBlockedSystemPath(realClean) {
-				if _, exists := seen[realClean]; !exists {
-					seen[realClean] = struct{}{}
-					roots = append(roots, realClean)
-				}
-			}
-		}
-	}
-
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		for _, sub := range safeHomeSubdirs {
-			subPath := filepath.Join(home, sub)
-			if st, err := os.Stat(subPath); err == nil && st.IsDir() {
-				addRoot(subPath)
-			}
-		}
-	}
-	addRoot(os.TempDir())
-	if cwd, err := os.Getwd(); err == nil {
-		addRoot(cwd)
-	}
-	addRoot(s.dataDir)
-	if st := s.state.Get(); st.LastWorkspace != "" {
-		addRoot(st.LastWorkspace)
-	}
-	if extraWorkspace != "" {
-		if norm, err := NormalizeWorkspacePath(extraWorkspace); err == nil {
-			addRoot(norm)
-		}
-	}
-	return roots
+func (s *Service) allowedFsRoots() []string {
+	return pathjail.AllowedRoots(s.dataDir)
 }
 
 func isWithinAnyRoot(candidate string, roots []string) bool {
-	for _, root := range roots {
-		if isWithinDir(candidate, root) {
-			return true
-		}
-	}
-	return false
+	return pathjail.IsWithinAnyRoot(candidate, roots)
 }
 
 // GetFsInfo returns standard quick-navigation directories and the current workspace directory.
@@ -508,7 +339,7 @@ func (s *Service) GetFsInfo(workspace string) FsInfo {
 
 	defaultDir := workspaceDir
 	if defaultDir == "" && homeDir != "" {
-		for _, sub := range safeHomeSubdirs {
+		for _, sub := range pathjail.SafeHomeSubdirs() {
 			candidate := filepath.Join(homeDir, sub)
 			if st, err := os.Stat(candidate); err == nil && st.IsDir() && !isBlockedSystemPath(candidate) {
 				defaultDir = candidate
@@ -554,7 +385,7 @@ func (s *Service) ListDir(rawDir string) (FsList, error) {
 		return FsList{}, fmt.Errorf("access denied: directory %q is a blocked system or credential path", targetDir)
 	}
 
-	roots := s.allowedFsRoots("")
+	roots := s.allowedFsRoots()
 	if !isWithinAnyRoot(targetDir, roots) {
 		return FsList{}, fmt.Errorf("access denied: directory %q is outside allowed project directories", targetDir)
 	}

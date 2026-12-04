@@ -100,7 +100,7 @@ func ResolveWasmExecJsPath(ctx context.Context) (string, error) {
 // CompileGoWasm compiles the target Go package with GOOS=js GOARCH=wasm into dataDir/wasm-cache.
 // Compiler errors return BuildResult{OK: false, Status: 422} with err == nil so callers can display the traceback.
 func (s *Service) CompileGoWasm(ctx context.Context, workspace, pkg string) (BuildResult, error) {
-	resolvedWorkspace, err := NormalizeWorkspacePath(workspace)
+	resolvedWorkspace, err := s.ValidateWorkspacePath(workspace)
 	if err != nil {
 		return BuildResult{}, err
 	}

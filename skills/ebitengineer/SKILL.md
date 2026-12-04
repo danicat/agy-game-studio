@@ -1,174 +1,125 @@
 ---
 name: ebitengineer
 description: >
-  Engineering architecture and best practices for building 2D games in Go using
-  Ebitengine (v2). Covers modular game architecture, scene state machines,
-  virtual resolution scaling, delta-time physics, zero-allocation draw loops,
-  baked asset //go:embed loading, AnimationController playback, 4-byte aligned
-  44.1 kHz stereo PCM audio, Kage shaders, and WebAssembly builds for Playtest.
+  Pure Go and Ebitengine (v2) engineering architecture for 2D games. Covers
+  modular internal/ packages, scene state machines, virtual resolution scaling,
+  zero-allocation draw loops, zero-dependency embedded PNG + standard Aseprite
+  JSON AnimationController loading, 4-byte aligned 44.1 kHz stereo PCM audio
+  mixing with cue priority and voice-capping, Kage shaders, decoupled
+  InputSnapshot + headless 600-frame progression tests, and WASM builds for Playtest.
 license: Apache-2.0
 metadata:
   category: game-dev
-  tags: "ebitengine, go, games, 2d, wasm, shaders"
+  tags: "ebitengine, go, games, 2d, wasm, shaders, testing, animation, audio"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.6.1"
+  version: "0.7.0"
 ---
 
-# Ebitengine 2D game development guide (`ebitengineer`)
+# Ebitengine 2D Game Engineering (`ebitengineer`)
 
-Genre-agnostic engineering guidelines for building modular, high-performance, cross-platform 2D games (top-down, tactics, shmup, puzzle, isometric, and platformer) in Go using [Ebitengine v2](https://ebitengine.org/) (`github.com/hajimehoshi/ebiten/v2`).
-
----
-
-## Trigger conditions
-
-Activate this skill whenever:
-- Designing or implementing 2D game architecture, scene flow, camera systems, or rendering pipelines in Go.
-- Working with Ebitengine interfaces (`ebiten.Game`), state machines, input management, baked asset embedding (`//go:embed`), sprite animation controllers, audio streams, Kage shaders, or `ebiten/v2/text/v2` typography.
-- Compiling games to native desktop and WebAssembly (`GOOS=js GOARCH=wasm`), optimizing cycle timing, synchronizing WASM audio, persisting saves, playtesting in the Game Studio Side Pane (`open_playtest`), or writing unit tests for Go game components.
+Pure Go engineering guidelines for building modular, high-performance, cross-platform 2D games (top-down, tactics, shmup, puzzle, isometric, deckbuilder, and platformer) with [Ebitengine v2](https://ebitengine.org/) (`github.com/hajimehoshi/ebiten/v2`).
 
 ---
 
-## Companion skills and optional external tools
+## 1. Companion skills
 
-`ebitengineer` works directly alongside the other bundled `agy-game-studio` skills:
-
-- **`vibe-game-developer` and `game-design`**: `vibe-game-developer` orchestrates the end-to-end build pipeline while `game-design` defines `GDD.md`, core loop, virtual resolution (`320x180`, `640x360`, `1280x720`, or `1920x1080`), state progression, and feel budgets. `ebitengineer` turns those specifications into decoupled Go packages under `internal/`.
-- **`sprite-design` and `nano-banana`**: Produce and bake `.png` + `.json` manifests or `.aseprite` / `.sprite` assets via `image_generate`, `sprite_normalize`, and `sprite_compile`. Embed those baked files under `internal/assets` via `//go:embed`, pre-slice every grid cell once at boot (`NewGridSpriteSheet`), and drive playback with a zero-allocation `AnimationController` (`Update(dt)` in `Update()` and `Draw(screen, x, y, flipX)` in `Draw()`).
-- **`procedural-sfx`, `procedural-music`, and `lyria`**: Synthesize `.sfx` cues (`sfx_synthesize`), render `.music` scores (`music_synthesize`), or generate AI tracks (`music_generate`) as `.wav` or `.mp3` files on disk, embed them with `//go:embed`, and share a single `44100` Hz Ebitengine `audio.Context`. Decode audio during `Boot` into **4-byte aligned** 16-bit little-endian stereo streams (`len(pcm) &^ 3`), enforce per-cue SFX cooldowns in `Update()`, and seek BGM streams to 4-byte aligned offsets (`offset &^ 3`) on first user gesture in WebAssembly.
-- **Playtest Side Pane (`open_playtest`)**: Call `open_playtest` to open the Side Pane, compile and run your Ebitengine game at 60 FPS in WebAssembly, scrub the configurable 60 FPS DVR buffer, and inspect annotated screenshots or H.264 MP4 bug reports.
-- **Optional external tools**: When external Go verification or refactoring helpers (such as `godoctor`, `golangci-lint`, or `deadcode`) or multi-agent runners are installed in your environment, you can use them to inspect ASTs, verify builds, or parallelize independent `internal/` packages. Always define clean package interfaces first so subsystems compile and test independently.
+- **`game-design`**: Authors `GDD.md` and orchestrates end-to-end game creation (`game-design` -> `game-art` -> `game-audio` -> `ebitengineer` -> `open_playtest`).
+- **`game-art`**: Bakes `.png` + standard Aseprite `.json` (`meta.frameTags` with `from`, `to`, `direction`) via `image_generate`, `sprite_normalize`, and `sprite_compile`.
+- **`game-audio`**: Bakes 4-byte aligned `44.1 kHz` stereo `.wav` / `.mp3` files via `music_synthesize`, `sfx_synthesize`, and `music_generate`.
+- **`open_playtest`**: Launches the 60 FPS WebAssembly Playtest Side Pane with DVR MP4 and annotated PNG capture after tests and WASM builds pass.
 
 ---
 
-## Core architecture and fail-fast engineering rules
+## 2. Core architecture and fail-fast rules
 
-### 1. Modular architecture (`internal/`)
-Organize the codebase into modular subsystems under `internal/`. Never build monolithic single-file games.
-- For the complete directory tree and package responsibilities, see [`references/project_structure.md`](references/project_structure.md).
-
-### 2. Fail-fast baked asset embedding and validation (no silent fallbacks)
-- **Zero-dependency `//go:embed` baking**: Generate, normalize, or synthesize final assets ahead of time using the `game-studio` MCP tools (`.png` + `.json`, `.aseprite`, `.wav`, `.mp3`, TTF/OTF fonts, Kage shaders) and embed them into the compiled Go binary using `embed.FS` (`internal/assets`). Your Ebitengine game stays fast and self-contained on both desktop and WASM without runtime synthesis or network API dependencies.
-- **No silent fallbacks**: Never ignore errors (`_ = err`), never substitute dummy `1x1` fallback textures when an asset fails to decode, and never silently clamp out-of-bounds tile or frame IDs. Always fail fast and return rich `fmt.Errorf` diagnostics during `Boot` initialization.
-- **Mandatory binary format validation**: Validate baked asset headers and decode streams explicitly during `Boot` (`image.Decode`, `wav.DecodeWithSampleRate`, `mp3.DecodeWithSampleRate`, or `http.DetectContentType`). Misnamed or corrupt asset files cause decoding failures or black screens on WebAssembly.
-
-### 3. Premultiplied alpha invariant (`color.RGBA` vs. `color.NRGBA`)
-- In Go's `image/color` and Ebitengine, `color.RGBA` is **alpha-premultiplied**: every channel must satisfy $R \le A$, $G \le A$, $B \le A$.
-- Never construct non-premultiplied literals like `color.RGBA{255, 0, 0, 100}` (where $R > A$). Use valid premultiplied `color.RGBA{100, 0, 0, 100}` or straight-alpha `color.NRGBA{255, 0, 0, 100}`.
-
-### 4. Aspect ratio and virtual pixel canvas
-- **16:9 widescreen priority**: Unless specified otherwise, target a **16:9 virtual resolution** (`320x180`, `640x360`, `1280x720`, `1920x1080`).
-- **Virtual pixel canvas**: All entity physics, collision math, camera coordinates, Kage shader pixel units, and UI layouts operate strictly in virtual canvas coordinates.
-- **Automatic multi-resolution scaling**: `Layout(outsideWidth, outsideHeight int)` returns constant virtual dimensions (`virtualWidth, virtualHeight`).
-
-### 5. Cycle timing and frame synchronization
-- **Target frame rate**: Standard target is **60 TPS** (`ebiten.SetTPS(60)`).
-- **Delta-time integration**: Integrate movement, camera exponential decay, and timers using delta time ($dt = 1.0 / 60.0$ or measured frame delta) for consistent behavior across refresh rates.
-- **Windowing and fullscreen toggle**: Support fullscreen toggling via `F11` or `Alt+Enter`:
-```go
-if inpututil.IsKeyJustPressed(ebiten.KeyF11) || (ebiten.IsKeyPressed(ebiten.KeyAlt) && inpututil.IsKeyJustPressed(ebiten.KeyEnter)) {
-    ebiten.SetFullscreen(!ebiten.IsFullscreen())
-}
-```
+1. **Modular `internal/` packages**: Split gameplay simulation (`internal/sim`), rendering (`internal/render`), audio (`internal/gameaudio`), input (`internal/input`), assets (`internal/assets`), and scene FSM (`internal/scene`). Never build a monolithic single-file game. See [`references/project_structure.md`](references/project_structure.md).
+2. **Zero-dependency `//go:embed` baking**: Embed all `.png`, `.json`, `.wav`, `.mp3`, `.ttf`, and `.kage` assets in `internal/assets` via `embed.FS`. Validate every header and decode stream explicitly during `Boot`.
+3. **Fail fast with zero silent fallbacks**: Never ignore errors (`_ = err`), never substitute `1x1` dummy textures when decoding fails, and never clamp invalid frame or tile IDs.
+4. **Premultiplied alpha invariant**: In Go `color.RGBA`, every channel must satisfy `R <= A`, `G <= A`, `B <= A`. Never write `color.RGBA{255, 0, 0, 100}`; use `color.RGBA{100, 0, 0, 100}` or `color.NRGBA{255, 0, 0, 100}`.
+5. **Fixed virtual canvas & 60 TPS**: Return constant 16:9 virtual dimensions from `Layout(outsideWidth, outsideHeight int)` (`320x180`, `640x360`, `1280x720`, or `1920x1080`), run at `ebiten.SetTPS(60)` with `dt = 1.0 / 60.0`, and support `F11` / `Alt+Enter` fullscreen toggling.
 
 ---
 
-## Sprite, audio, and WebAssembly runtime patterns
+## 3. Embedded PNG + Aseprite JSON `AnimationController`
 
-### 1. Zero-allocation sprite and animation playback
-Whether rendering low-res pixel art (`32x32`, `64x64`) or high-res 2D HD sprites (`256x256`, `512x512`) baked by `sprite-design`, pre-slice all frames from the embedded `.png` atlas once during `Boot` initialization and advance a zero-allocation `AnimationController` in `Update()`:
+Use one zero-dependency loader for every sprite sheet exported by `sprite_normalize` or `sprite_compile` (no external `goaseprite` dependency required). Pre-slice all `ebiten.Image` sub-frames once at `Boot`, read standard Aseprite JSON (`frames[]` rectangles + `meta.frameTags` with `from`, `to`, `direction`), and drive playback with zero allocations inside `Draw()`:
 
 ```go
-// Pre-slice grid cells once at load time (never call SubImage inside Draw)
-sheet, err := NewGridSpriteSheet(atlasImage, frameWidth, frameHeight)
+sheet, err := LoadAsepriteSheet(assets.FS, "hero.png", "hero.json")
 if err != nil {
-    return fmt.Errorf("boot: slice sprite sheet: %w", err)
+    return fmt.Errorf("boot: load hero sheet: %w", err)
 }
 ctrl, err := NewAnimationController(sheet)
 if err != nil {
-    return fmt.Errorf("boot: init animation controller: %w", err)
-}
-if err := ctrl.AddTag("idle", 0, 3, 150*time.Millisecond, LoopForward); err != nil {
-    return err
+    return fmt.Errorf("boot: init hero anim: %w", err)
 }
 if err := ctrl.Play("idle"); err != nil {
     return err
 }
 ```
-- **Pixel art vs. 2D HD filtering**: Use `ebiten.FilterNearest` when drawing pixel-art sprites or `1:1` native 2D HD frames so pixels stay crisp. Use `ebiten.FilterLinear` when scaling down high-resolution `256x256` or `512x512` 2D HD sprites onto a smaller gameplay canvas.
 
-### 2. Unified `44.1 kHz` stereo PCM audio
-Create a single `audio.NewContext(44100)` for the entire game process. Ebitengine requires all raw PCM streams to use **16-bit signed little-endian stereo PCM (4 bytes per sample frame: 2 bytes Left + 2 bytes Right)**:
-- Decode embedded `.wav` (from `sfx_synthesize`, `music_synthesize`, or `lyria-3.5`) or `.mp3` (from `music_generate`) during `Boot` initialization, never inside `Update()` or `Draw()`.
-- Always mask buffer lengths and seek offsets with `&^ 3` (`aligned := length &^ 3`) before passing them to `audio.NewInfiniteLoop`, `audio.NewInfiniteLoopWithIntro`, `ctx.NewPlayerFromBytes`, or `Seek()`.
-- Enforce a per-cue cooldown (such as `40ms` to `80ms`) on rapid SFX triggers to prevent voice stacking clipping.
+- **Filtering**: Use `ebiten.FilterNearest` for pixel art (`32x32`, `64x64`) or `1:1` native 2D HD frames; use `ebiten.FilterLinear` when scaling down high-res `256x256` / `512x512` 2D HD art onto a smaller virtual canvas.
+- Full copy-pasteable `LoadAsepriteSheet` and `AnimationController` implementation: [`references/sprite_animation_and_testing.md`](references/sprite_animation_and_testing.md).
 
-### 3. Dual-target CLI build verification and Playtest Studio
-Always verify both the unit test suite and the WebAssembly compilation target before opening Game Studio:
+---
+
+## 4. 4-byte PCM audio mixer with cue priority and voice-capping
+
+Create one `audio.NewContext(44100)` per process. All raw PCM streams in Ebitengine must use **16-bit signed little-endian stereo PCM (4 bytes per frame)**:
+
+- Decode embedded `.wav` / `.mp3` buffers once at `Boot` and mask lengths and seek offsets with `&^ 3`.
+- Cap concurrent SFX voices (`maxVoices`, e.g. 8), assign each cue a `Priority` (`1..10`) and `Cooldown` (`40ms..80ms`), and steal the lowest-priority active voice when the voice pool is full so explosions or pickups never clip or starve important cues.
+- Unlock WebAssembly browser audio on the first user gesture and `Seek()` BGM to a 4-byte aligned byte offset (`((samples * 4) % loopLen) &^ 3`).
+- Full priority mixer implementation: [`references/sprite_animation_and_testing.md`](references/sprite_animation_and_testing.md) and [`references/wasm_audio_and_persistence.md`](references/wasm_audio_and_persistence.md).
+
+---
+
+## 5. Decoupled `InputSnapshot` and headless 600-frame progression tests
+
+Keep game simulation (`internal/sim`) completely free of `ebiten` imports so unit tests run headlessly under `go test -race` without an OpenGL/Metal window:
+
+1. Define a plain value struct `InputSnapshot` (`MoveX, MoveY float64`, `ConfirmJustPressed, JumpPressed, JumpJustPressed, AttackJustPressed, PauseJustPressed bool`).
+2. Advance all physics, AI, spawning, collision, scoring, and scene transitions inside `sim.Step(in InputSnapshot, dt float64)`.
+3. In `ebiten.Game.Update()`, sample `ebiten` keys/gamepad into an `InputSnapshot` and pass it to `sim.Step(...)`.
+4. Write a deterministic **600-frame (10-second) headless progression test** (`TestGameplayProgression600Frames`) that boots the simulation, drives scripted inputs across 600 ticks under `go test -race`, and asserts:
+   - Zero panics and zero data races.
+   - Expected state transitions (`Title -> Playing -> GameOver/Victory`).
+   - Entity spawning, movement, collision/scoring increments, and clean reset.
+
+Full `InputSnapshot` and 600-frame test template: [`references/sprite_animation_and_testing.md`](references/sprite_animation_and_testing.md).
+
+---
+
+## 6. Scene FSM, shaders, typography, and WASM verification
+
+- **Scene FSM**: `Boot -> Title -> Gameplay -> Pause -> Victory / Game Over -> Title`. On `Exit()`, stop scene audio, clear transient input buffers, and flush particles/trauma.
+- **Typography (`ebiten/v2/text/v2` only)**: Never use `ebitenutil.DebugPrint` for game UI or deprecated `text` v1. Load embedded TTF/OTF fonts via `text.NewGoTextFaceSource`.
+- **Kage shaders (`//kage:unit pixels`)**: Always include `//kage:unit pixels` and pre-allocate `ebiten.DrawRectShaderOptions` and uniform maps at `Boot`.
+- **Zero allocations in `Draw()`**: Never call `ebiten.NewImage()`, `SubImage()`, `ebiten.NewShader()`, or allocate slices/maps inside `Draw()`.
+- **Mandatory verification before `open_playtest`**:
 
 ```bash
-go test ./...
+go test -race ./...
 GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/game
 ```
 
-Once both pass, call `open_playtest` so the user can compile, run at 60 FPS, and capture DVR screenshots or MP4 videos.
+Once both commands pass cleanly, call `open_playtest` to launch the 60 FPS WASM Playtest Side Pane.
 
 ---
 
-## Engine reference modules
+## 7. Engine reference modules
 
-Consult these reference guides for complete, zero-allocation, fail-fast Go implementations:
-
-| Module | Reference File | Key Topics Covered |
+| Module | Reference File | Key Topics |
 | :--- | :--- | :--- |
-| **Project structure** | [`references/project_structure.md`](references/project_structure.md) | Package tree and `internal/` subsystem responsibilities. |
-| **Camera and game feel ("Juice")** | [`references/camera_and_juice.md`](references/camera_and_juice.md) | 2D `ebiten.GeoM` camera, exponential lerp, trauma screen shake, hitstop freeze frames, squash-and-stretch springs, `Transform2D` pivot matrix order, easing curves, and zero-alloc `ParticleSystem` pools. |
-| **Kage shaders and `text/v2`** | [`references/shaders_and_text_v2.md`](references/shaders_and_text_v2.md) | Kage `//kage:unit pixels` shaders (2D lighting, CRT, hit-flash) and `ebiten/v2/text/v2` font loading and aligned layout. |
-| **WASM audio and save storage** | [`references/wasm_audio_and_persistence.md`](references/wasm_audio_and_persistence.md) | 4-byte aligned (`&^ 3`) `44.1 kHz` stereo PCM playback, `SFXBank` cooldown throttling, WASM autoplay unlock `Seek()`, and build-tagged desktop vs. WASM save storage. |
-| **UI and HUD system** | [`references/ui_and_hud.md`](references/ui_and_hud.md) | Premultiplied alpha invariant (`R <= A`), pre-sliced 9-slice panels, anchoring math, zero-alloc progress bars, and `text/v2` buttons. |
-| **Physics and collision** | [`references/physics_and_collision.md`](references/physics_and_collision.md) | Genre-agnostic Circle and AABB overlap, axis-separated sweep resolution, spatial hash grids, and slope math. |
-| **Tilemaps and levels** | [`references/tilemaps_and_levels.md`](references/tilemaps_and_levels.md) | Pre-sliced tileset validation, camera frustum culling, isometric projection, and 16-pipe bitmask autotiling. |
-| **Input action mapping** | [`references/input_action_mapping.md`](references/input_action_mapping.md) | Rebindable action maps, radial analog deadzones, and zero-alloc gamepad polling. |
-| **Entity management** | [`references/entity_management.md`](references/entity_management.md) | Pre-allocated slice pools, deferred deletion buffers, and Structure-of-Arrays (SoA) Light ECS. |
-| **Pathfinding and AI** | [`references/pathfinding_and_ai.md`](references/pathfinding_and_ai.md) | Fail-fast A* grid pathfinding, steering behaviors (seek and arrive), and enemy decision FSM. |
-| **Server and Cloud Run** | [`references/server_architecture.md`](references/server_architecture.md) | WebAssembly build, multi-stage Dockerfile, hardened HTTP server, and Cloud Run leaderboard REST API. |
-
----
-
-## Game state machine and scene flow
-
-### Finite state machine (FSM) lifecycle
-Model all scenes using a `State` interface with strict lifecycle hooks (`Enter() error`, `Update(dt float64) error`, `Draw(screen *ebiten.Image)`, `Exit() error`).
-
-### Standard scene progression
-```text
-Boot (Logo & Asset Preload) -> Intro -> Title Screen -> Game Play -> Game Win / Game Over -> Title Screen
-```
-
-### Transition cleanliness (no leaks)
-Upon `Exit()`, every state **must**:
-- Stop or fade out BGM/SFX channels belonging to that scene.
-- Flush active particle emitters, animations, hitstop timers, and camera trauma.
-- Reset transient input buffers so button presses do not bleed into the next state.
-
-### Attract and demo mode (arcade style)
-1. **Idle timeout**: On `Title Screen`, if no input arrives after a timeout (such as `10s`), transition to `Demo Mode` (autonomous AI/CPU plays the game).
-2. **Instant interrupt**: Any user input in `Demo Mode` interrupts execution immediately back to `Title Screen`.
-3. **Alternating flow**: Consecutive `Title Screen` idle timeouts alternate between launching `Demo Mode` and re-playing `Intro`.
-
----
-
-## WebAssembly (WASM), shaders, and typography rules
-
-- **Audio late-sync (4-byte PCM alignment)**: Browser WebAudio stays locked until the first user gesture. Track elapsed time during silent load and `Seek()` to a **4-byte aligned** stereo PCM byte offset (`((samples * 4) % loopLengthBytes) &^ 3`) on first interaction. See [`references/wasm_audio_and_persistence.md`](references/wasm_audio_and_persistence.md).
-- **Custom typography (`ebiten/v2/text/v2` only)**: Never use `ebitenutil.DebugPrint` for game UI and never use deprecated `ebiten/v2/text` v1. Always load TTF/OTF fonts via `text.NewGoTextFaceSource`, `text.GoTextFace`, and `text.Draw` from `github.com/hajimehoshi/ebiten/v2/text/v2`. See [`references/shaders_and_text_v2.md`](references/shaders_and_text_v2.md).
-- **Kage shaders (`//kage:unit pixels`)**: Always include `//kage:unit pixels` in Kage shaders and pre-allocate `ebiten.DrawRectShaderOptions` and uniform maps at load time. See [`references/shaders_and_text_v2.md`](references/shaders_and_text_v2.md).
-- **Build-tagged save persistence**: Implement separate `//go:build !js` (atomic file write in `os.UserConfigDir()`) and `//go:build js && wasm` (`window.localStorage`) storage backends behind a common fail-fast interface. See [`references/wasm_audio_and_persistence.md`](references/wasm_audio_and_persistence.md).
-
----
-
-## Unit testing and performance rules
-
-1. **Zero allocations in `Draw()`**: Never call `ebiten.NewImage()`, `SubImage()`, `ebiten.NewShader()`, or allocate slices or maps inside `Draw()`. Pre-allocate all `ebiten.DrawImageOptions`, `text.DrawOptions`, `Uniforms`, and `SubImage` frame slices during initialization.
-2. **Decouple logic and render**: Keep all state mutation strictly inside `Update()`. `Draw()` must be a read-only projection of current game state.
-3. **Unit test coverage**: Write deterministic unit tests for state transitions, collision and spatial hash math, camera lerp and trauma decay, 4-byte PCM alignment, A* pathfinding, and save serialization.
+| **Sprite Animation, Priority Mixer & Headless Tests** | [`references/sprite_animation_and_testing.md`](references/sprite_animation_and_testing.md) | Zero-dependency PNG+Aseprite JSON `AnimationController`, priority/voice-capped PCM mixer, `InputSnapshot` + 600-frame `go test -race` test. |
+| **Project structure** | [`references/project_structure.md`](references/project_structure.md) | Modular `internal/` layout and package boundaries. |
+| **Camera and game feel** | [`references/camera_and_juice.md`](references/camera_and_juice.md) | `ebiten.GeoM` camera, exponential lerp, trauma shake, hitstop, springs, particle pools. |
+| **Kage shaders and `text/v2`** | [`references/shaders_and_text_v2.md`](references/shaders_and_text_v2.md) | `//kage:unit pixels` shaders (2D lighting, CRT, hit-flash) and `text/v2` fonts. |
+| **WASM audio and persistence** | [`references/wasm_audio_and_persistence.md`](references/wasm_audio_and_persistence.md) | 4-byte PCM alignment, WASM autoplay unlock, build-tagged desktop vs `localStorage` saves. |
+| **UI and HUD** | [`references/ui_and_hud.md`](references/ui_and_hud.md) | Premultiplied alpha, 9-slice panels, anchoring, progress bars, `text/v2` buttons. |
+| **Physics and collision** | [`references/physics_and_collision.md`](references/physics_and_collision.md) | Circle/AABB overlap, axis-separated sweeps, spatial hash grids, slopes. |
+| **Tilemaps and levels** | [`references/tilemaps_and_levels.md`](references/tilemaps_and_levels.md) | Pre-sliced tilesets, frustum culling, isometric `2:1`, bitmask autotiling. |
+| **Input action mapping** | [`references/input_action_mapping.md`](references/input_action_mapping.md) | Rebindable action maps, analog deadzones, zero-alloc gamepad polling. |
+| **Entity management** | [`references/entity_management.md`](references/entity_management.md) | Pre-allocated slice pools, deferred deletion, SoA Light ECS. |
+| **Pathfinding and AI** | [`references/pathfinding_and_ai.md`](references/pathfinding_and_ai.md) | Fail-fast A* pathfinding, steering behaviors, enemy FSMs. |
+| **Server and Cloud Run** | [`references/server_architecture.md`](references/server_architecture.md) | WASM container build, hardened HTTP server, Cloud Run leaderboard API. |

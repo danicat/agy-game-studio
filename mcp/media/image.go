@@ -22,10 +22,13 @@ import (
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"net/http"
+	"path/filepath"
 	"strings"
 
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
+	_ "golang.org/x/image/webp"
 	"google.golang.org/genai"
 	"google.golang.org/genai/interactions/models/interactions"
 	"google.golang.org/genai/interactions/models/operations"
@@ -75,6 +78,7 @@ type ImageOptions struct {
 	Search        bool
 	ImageSearch   bool
 	OutPath       string
+	BaseDir       string
 	Auth          AuthOptions
 }
 
@@ -133,7 +137,11 @@ func validateImageOptions(opts ImageOptions) (validatedImageConfig, error) {
 		return validatedImageConfig{}, err
 	}
 
-	apiMode, err := normalizeAPIMode(opts.APIMode)
+	rawAPIMode := strings.TrimSpace(opts.APIMode)
+	if rawAPIMode == "" {
+		rawAPIMode = "models"
+	}
+	apiMode, err := normalizeAPIMode(rawAPIMode)
 	if err != nil {
 		return validatedImageConfig{}, err
 	}
@@ -212,12 +220,16 @@ func GenerateImage(ctx context.Context, opts ImageOptions) (ImageGenerateReport,
 		return ImageGenerateReport{}, err
 	}
 
+	if _, err := pathjail.ValidatePath(opts.OutPath, opts.BaseDir); err != nil {
+		return ImageGenerateReport{}, fmt.Errorf("output path %q: %w", opts.OutPath, err)
+	}
+
 	client, err := NewClient(ctx, opts.Auth)
 	if err != nil {
 		return ImageGenerateReport{}, err
 	}
 
-	images, err := loadInputImages(opts.InputImages, cfg.inputMIMEs)
+	images, err := loadInputImages(opts.InputImages, cfg.inputMIMEs, opts.BaseDir)
 	if err != nil {
 		return ImageGenerateReport{}, err
 	}
@@ -243,23 +255,41 @@ func GenerateImage(ctx context.Context, opts ImageOptions) (ImageGenerateReport,
 	}
 
 	var width, height int
+	var decodedFormat string
 	if imgCfg, format, decErr := image.DecodeConfig(bytes.NewReader(imgBytes)); decErr == nil {
 		width = imgCfg.Width
 		height = imgCfg.Height
+		decodedFormat = format
 		if mimeType == "" && format != "" {
 			mimeType = "image/" + format
 		}
+	}
+	// Transcode JPEG/WebP/GIF responses to real PNG when outPath ends in .png.
+	if strings.EqualFold(filepath.Ext(opts.OutPath), ".png") && decodedFormat != "png" {
+		img, _, decErr := image.Decode(bytes.NewReader(imgBytes))
+		if decErr != nil {
+			return ImageGenerateReport{}, fmt.Errorf("decode %s image for PNG transcode: %w", decodedFormat, decErr)
+		}
+		var pngBuf bytes.Buffer
+		if encErr := png.Encode(&pngBuf, img); encErr != nil {
+			return ImageGenerateReport{}, fmt.Errorf("encode image as PNG: %w", encErr)
+		}
+		imgBytes = pngBuf.Bytes()
+		mimeType = "image/png"
+		b := img.Bounds()
+		width, height = b.Dx(), b.Dy()
 	}
 	if mimeType == "" {
 		mimeType = http.DetectContentType(imgBytes)
 	}
 
-	if err := writeOutputFile(opts.OutPath, imgBytes); err != nil {
+	writtenPath, err := writeOutputFile(opts.OutPath, imgBytes, opts.BaseDir)
+	if err != nil {
 		return ImageGenerateReport{}, err
 	}
 
 	return ImageGenerateReport{
-		OutPath:          opts.OutPath,
+		OutPath:          writtenPath,
 		Model:            cfg.modelID,
 		APIMode:          cfg.apiMode,
 		MIMEType:         mimeType,
@@ -302,6 +332,7 @@ func generateImageInteractions(ctx context.Context, client *genai.Client, cfg va
 		}
 	}
 
+	storeFalse := false
 	res, err := client.Interactions.Create(ctx, operations.CreateInteractionRequest{
 		Body: operations.NewCreateInteractionRequestBody(interactions.CreateModelInteraction{
 			Model:            interactions.Model(cfg.modelID),
@@ -309,6 +340,7 @@ func generateImageInteractions(ctx context.Context, client *genai.Client, cfg va
 			ResponseFormat:   &rf,
 			Tools:            tools,
 			GenerationConfig: genCfg,
+			Store:            &storeFalse,
 		}),
 	})
 	if err != nil {

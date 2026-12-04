@@ -21,12 +21,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
+	"github.com/danicat/agy-game-studio/mcp/pathjail"
 	"google.golang.org/genai"
 	"google.golang.org/genai/interactions/models/apierrors"
 	"google.golang.org/genai/interactions/models/interactions"
@@ -52,10 +54,9 @@ var supportedImageMIMETypes = map[string]string{
 }
 
 // AuthOptions configures Vertex AI / Gemini Enterprise or Gemini Developer API authentication.
+// Project and Location are strictly read from host environment / ADC and are never model-overridable.
 type AuthOptions struct {
 	Enterprise bool
-	Project    string
-	Location   string
 }
 
 type inputImageData struct {
@@ -103,29 +104,26 @@ func resolveRuntimeAuth(ctx context.Context, opts AuthOptions) resolvedAuth {
 	envEnterprise := isTruthyEnv(os.Getenv("GOOGLE_GENAI_USE_ENTERPRISE"))
 	envVertex := isTruthyEnv(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI"))
 	envProject := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("GCP_PROJECT"))
+	location := firstNonEmpty(os.Getenv("GOOGLE_CLOUD_LOCATION"), "global")
 
-	project := firstNonEmpty(opts.Project, envProject)
-	location := firstNonEmpty(opts.Location, os.Getenv("GOOGLE_CLOUD_LOCATION"), "global")
-
-	useEnterprise := opts.Enterprise ||
-		strings.TrimSpace(opts.Project) != "" ||
-		strings.TrimSpace(opts.Location) != "" ||
+	explicitEnterprise := opts.Enterprise ||
 		envEnterprise ||
 		envVertex ||
 		(apiKey == "" && envProject != "")
 
-	if useEnterprise {
+	if explicitEnterprise {
 		creds, err := credentials.DetectDefault(&credentials.DetectOptions{
 			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
 		})
 		if err != nil {
 			return resolvedAuth{
 				useEnterprise: true,
-				project:       project,
+				project:       envProject,
 				location:      location,
 				err:           fmt.Errorf("failed to load Google Cloud Application Default Credentials for Vertex AI / Gemini Enterprise: %w\n\n%s", err, authRemediationMessage),
 			}
 		}
+		project := envProject
 		if project == "" {
 			if adcProject, projErr := creds.ProjectID(ctx); projErr == nil && strings.TrimSpace(adcProject) != "" {
 				project = strings.TrimSpace(adcProject)
@@ -138,7 +136,7 @@ func resolveRuntimeAuth(ctx context.Context, opts AuthOptions) resolvedAuth {
 				useEnterprise: true,
 				location:      location,
 				creds:         creds,
-				err:           fmt.Errorf("no GCP Project ID found for Vertex AI / Gemini Enterprise (pass project or set GOOGLE_CLOUD_PROJECT)\n\n%s", authRemediationMessage),
+				err:           fmt.Errorf("no GCP Project ID found for Vertex AI / Gemini Enterprise (set GOOGLE_CLOUD_PROJECT or configure gcloud ADC quota project)\n\n%s", authRemediationMessage),
 			}
 		}
 		return resolvedAuth{
@@ -149,14 +147,35 @@ func resolveRuntimeAuth(ctx context.Context, opts AuthOptions) resolvedAuth {
 		}
 	}
 
-	if apiKey == "" {
+	if apiKey != "" {
 		return resolvedAuth{
-			err: fmt.Errorf("GEMINI_API_KEY environment variable is not set and Vertex AI / Gemini Enterprise credentials (GOOGLE_CLOUD_PROJECT / ADC) are not configured\n\n%s", authRemediationMessage),
+			apiKey: apiKey,
+		}
+	}
+
+	// Auto-detect gcloud Application Default Credentials when launched from a GUI app
+	// without GOOGLE_GENAI_USE_ENTERPRISE or GOOGLE_CLOUD_PROJECT in process env.
+	if creds, err := credentials.DetectDefault(&credentials.DetectOptions{
+		Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
+	}); err == nil && creds != nil {
+		project := ""
+		if adcProject, projErr := creds.ProjectID(ctx); projErr == nil && strings.TrimSpace(adcProject) != "" {
+			project = strings.TrimSpace(adcProject)
+		} else if quotaProject, quotaErr := creds.QuotaProjectID(ctx); quotaErr == nil && strings.TrimSpace(quotaProject) != "" {
+			project = strings.TrimSpace(quotaProject)
+		}
+		if project != "" {
+			return resolvedAuth{
+				useEnterprise: true,
+				project:       project,
+				location:      location,
+				creds:         creds,
+			}
 		}
 	}
 
 	return resolvedAuth{
-		apiKey: apiKey,
+		err: fmt.Errorf("GEMINI_API_KEY environment variable is not set and Vertex AI / Gemini Enterprise credentials (GOOGLE_CLOUD_PROJECT / ADC) are not configured\n\n%s", authRemediationMessage),
 	}
 }
 
@@ -264,15 +283,19 @@ func validateInputImagePaths(paths []string, maxCount int, maxLabel string) ([]s
 	return mimes, nil
 }
 
-func loadInputImages(paths []string, mimes []string) ([]inputImageData, error) {
+func loadInputImages(paths []string, mimes []string, baseDir string) ([]inputImageData, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
 	out := make([]inputImageData, 0, len(paths))
 	for i, p := range paths {
-		raw, err := os.ReadFile(p)
+		safePath, err := pathjail.ValidatePath(p, baseDir)
 		if err != nil {
-			return nil, fmt.Errorf("read input image %q: %w", p, err)
+			return nil, fmt.Errorf("input image %q: %w", p, err)
+		}
+		raw, err := os.ReadFile(safePath)
+		if err != nil {
+			return nil, fmt.Errorf("read input image %q: %w", safePath, err)
 		}
 		out = append(out, inputImageData{
 			mimeType: mimes[i],
@@ -318,20 +341,24 @@ func buildModelsContents(prompt string, images []inputImageData, promptFirst boo
 	return []*genai.Content{genai.NewContentFromParts(parts, genai.RoleUser)}
 }
 
-func writeOutputFile(outPath string, data []byte) error {
-	absPath, err := filepath.Abs(outPath)
+func writeOutputFile(outPath string, data []byte, baseDir string) (string, error) {
+	safePath, err := pathjail.ValidatePath(outPath, baseDir)
 	if err != nil {
-		return fmt.Errorf("resolve output path %q: %w", outPath, err)
+		return "", fmt.Errorf("output path %q: %w", outPath, err)
 	}
-	if dir := filepath.Dir(absPath); dir != "" {
+	if dir := filepath.Dir(safePath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create output directory %q: %w", dir, err)
+			return "", fmt.Errorf("create output directory %q: %w", dir, err)
 		}
 	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
-		return fmt.Errorf("write output file %q: %w", outPath, err)
+	if err := os.WriteFile(safePath, data, 0o644); err != nil {
+		return "", fmt.Errorf("write output file %q: %w", safePath, err)
 	}
-	return nil
+	return safePath, nil
+}
+
+func isAuthHTTPStatus(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
 func wrapAPIError(op, modelID string, err error) error {
@@ -339,16 +366,36 @@ func wrapAPIError(op, modelID string, err error) error {
 		return nil
 	}
 	var gErr genai.APIError
+	if errors.As(err, &gErr) {
+		if isAuthHTTPStatus(gErr.Code) {
+			return fmt.Errorf("API auth error %s with %s: %w\n\n%s", op, modelID, err, authRemediationMessage)
+		}
+		return fmt.Errorf("API error %s with %s: %w", op, modelID, err)
+	}
 	var gErrPtr *genai.APIError
+	if errors.As(err, &gErrPtr) && gErrPtr != nil {
+		if isAuthHTTPStatus(gErrPtr.Code) {
+			return fmt.Errorf("API auth error %s with %s: %w\n\n%s", op, modelID, err, authRemediationMessage)
+		}
+		return fmt.Errorf("API error %s with %s: %w", op, modelID, err)
+	}
 	var intClientErr *apierrors.CreateInteractionClientError
+	if errors.As(err, &intClientErr) && intClientErr != nil {
+		if intClientErr.HTTPMeta.Response != nil && isAuthHTTPStatus(intClientErr.HTTPMeta.Response.StatusCode) {
+			return fmt.Errorf("API auth error %s with %s: %w\n\n%s", op, modelID, err, authRemediationMessage)
+		}
+		return fmt.Errorf("API error %s with %s: %w", op, modelID, err)
+	}
 	var intServerErr *apierrors.CreateInteractionServerError
+	if errors.As(err, &intServerErr) && intServerErr != nil {
+		return fmt.Errorf("API error %s with %s: %w", op, modelID, err)
+	}
 	var intAPIErr *apierrors.APIError
-	if errors.As(err, &gErr) ||
-		errors.As(err, &gErrPtr) ||
-		errors.As(err, &intClientErr) ||
-		errors.As(err, &intServerErr) ||
-		errors.As(err, &intAPIErr) {
-		return fmt.Errorf("API error %s with %s: %w\n\n%s", op, modelID, err, authRemediationMessage)
+	if errors.As(err, &intAPIErr) && intAPIErr != nil {
+		if isAuthHTTPStatus(intAPIErr.StatusCode) {
+			return fmt.Errorf("API auth error %s with %s: %w\n\n%s", op, modelID, err, authRemediationMessage)
+		}
+		return fmt.Errorf("API error %s with %s: %w", op, modelID, err)
 	}
 	return fmt.Errorf("error %s with %s: %w", op, modelID, err)
 }

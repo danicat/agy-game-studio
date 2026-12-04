@@ -94,6 +94,9 @@ type NoteEvent struct {
 	PanEnd        float64 // Per-event stereo pan at end (-1.0 to +1.0)
 	HasCustomPan  bool    // True if stereo pan is overridden per-segment/event
 	LPFOverride   float64 // Optional per-event low-pass filter alpha override (0.0 to 1.0]
+	LPFStart      float64 // Optional per-event low-pass filter alpha ramp start (0.0 to 1.0]
+	LPFEnd        float64 // Optional per-event low-pass filter alpha ramp end (0.0 to 1.0]
+	HasCustomLPF  bool    // True if LPFStart/LPFEnd sweep is active on this event
 	HPFOverride   float64 // Optional per-event high-pass filter alpha override (0.0 to 1.0)
 }
 
@@ -219,7 +222,7 @@ func ParseDSLWithBarlines(dslText string, validateBarlines bool) (*Score, error)
 			})
 		} else {
 			if len(stmts) == 0 {
-				return nil, fmt.Errorf("line %d: unexpected token %q before any directive", lineNum, firstWord)
+				return nil, fmt.Errorf("line %d: unexpected token before any directive (expected a valid .music directive such as title, bpm, inst, pattern, or track)", lineNum)
 			}
 			prev := &stmts[len(stmts)-1]
 			if prev.keyword == "pattern" || prev.keyword == "track" {
@@ -1851,10 +1854,15 @@ func validateDSLModifier(mod string) error {
 		case "pan":
 			_, _, err := parsePanRampSpec(val)
 			return err
-		case "lpf":
-			a, err := strconv.ParseFloat(val, 64)
-			if err != nil || a <= 0.0 || a > 1.0 {
-				return fmt.Errorf("invalid @lpf=%s (must be in (0.0, 1.0])", val)
+		case "lpf", "bright":
+			if _, _, err := parseLPFRampSpec(val); err != nil {
+				return fmt.Errorf("invalid @%s=%s: %w", key, val, err)
+			}
+			return nil
+		case "delay":
+			d, err := parseDelayDuration(val, 120.0)
+			if err != nil || d <= 0 {
+				return fmt.Errorf("invalid @delay=%s (expected musical subdivision such as 8, 16., 8t, or time such as 0.125s, 220ms)", val)
 			}
 			return nil
 		case "hpf":
@@ -1868,7 +1876,7 @@ func validateDSLModifier(mod string) error {
 			return err
 		}
 	}
-	return fmt.Errorf("unrecognized modifier '@%s' (valid: @+12, @-7, @crescendo, @diminuendo, @fade_in, @fade_out, @swell, @pp..@fff, @mp->ff, @vol=..., @staccato, @spiccato, @pizzicato, @portato, @legato, @tenuto, @marcato, @gate=..., @slow=..., @fast=..., @pan=..., @lpf=..., @hpf=..., @euclid=k,n)", mod)
+	return fmt.Errorf("unrecognized modifier '@%s' (valid: @+12, @-7, @crescendo, @diminuendo, @fade_in, @fade_out, @swell, @pp..@fff, @mp->ff, @vol=..., @staccato, @spiccato, @pizzicato, @portato, @legato, @tenuto, @marcato, @gate=..., @slow=..., @fast=..., @pan=..., @lpf=..., @bright=..., @delay=..., @hpf=..., @euclid=k,n)", mod)
 }
 
 func subdivideEuclideanEvent(ev NoteEvent, pulses, steps, rot int) []NoteEvent {
@@ -1907,7 +1915,67 @@ func evalGainCurve(u, start, mid, end float64, hasMid bool) float64 {
 	return start + (end-start)*u
 }
 
-func applyNodeModifiers(events []NoteEvent, modifiers []string) ([]NoteEvent, error) {
+func parseLPFRampSpec(val string) (float64, float64, error) {
+	if idx := strings.Index(val, "->"); idx >= 0 {
+		a, err1 := strconv.ParseFloat(strings.TrimSpace(val[:idx]), 64)
+		b, err2 := strconv.ParseFloat(strings.TrimSpace(val[idx+2:]), 64)
+		if err1 != nil || err2 != nil || a <= 0.0 || a > 1.0 || b <= 0.0 || b > 1.0 {
+			return 0, 0, fmt.Errorf("values must be in (0.0, 1.0]")
+		}
+		return a, b, nil
+	}
+	a, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil || a <= 0.0 || a > 1.0 {
+		return 0, 0, fmt.Errorf("value must be in (0.0, 1.0]")
+	}
+	return a, a, nil
+}
+
+// parseDelayDuration interprets explicit time suffixes (ms/s) as wall-clock seconds,
+// and bare/dotted/triplet tokens (8, 16., 8t, 4) as musical subdivisions at bpm.
+func parseDelayDuration(val string, bpm float64) (float64, error) {
+	lower := strings.ToLower(strings.TrimSpace(val))
+	if strings.HasSuffix(lower, "ms") || strings.HasSuffix(lower, "s") {
+		return parseSecondsOrDuration(lower, bpm)
+	}
+	return ParseDuration(lower, bpm)
+}
+
+func delayEventsPreservingDuration(events []NoteEvent, delaySec float64) []NoteEvent {
+	var totalDur float64
+	for _, ev := range events {
+		totalDur += ev.DurationSec
+	}
+	if totalDur <= 0 || delaySec <= 0 {
+		return events
+	}
+	if delaySec >= totalDur {
+		return []NoteEvent{{IsRest: true, DurationSec: totalDur}}
+	}
+	keepDur := totalDur - delaySec
+	shifted := make([]NoteEvent, 0, len(events)+1)
+	shifted = append(shifted, NoteEvent{IsRest: true, DurationSec: delaySec})
+	accum := 0.0
+	for _, ev := range events {
+		if accum >= keepDur-1e-9 {
+			break
+		}
+		rem := keepDur - accum
+		if ev.DurationSec <= rem+1e-9 {
+			shifted = append(shifted, ev)
+			accum += ev.DurationSec
+		} else {
+			clipped := ev
+			clipped.DurationSec = rem
+			shifted = append(shifted, clipped)
+			accum = keepDur
+			break
+		}
+	}
+	return shifted
+}
+
+func applyNodeModifiers(events []NoteEvent, modifiers []string, bpm float64) ([]NoteEvent, error) {
 	if len(events) == 0 || len(modifiers) == 0 {
 		return events, nil
 	}
@@ -2033,16 +2101,36 @@ func applyNodeModifiers(events []NoteEvent, modifiers []string) ([]NoteEvent, er
 						out[i].PanEnd = pStart + (pEnd-pStart)*u1
 					}
 				}
-			case "lpf":
-				a, err := strconv.ParseFloat(val, 64)
-				if err != nil || a <= 0 || a > 1.0 {
-					return nil, fmt.Errorf("invalid @lpf=%s", val)
+			case "lpf", "bright":
+				lStart, lEnd, err := parseLPFRampSpec(val)
+				if err != nil {
+					return nil, fmt.Errorf("invalid @%s=%s: %w", key, val, err)
 				}
+				var totalDur float64
+				for _, ev := range out {
+					totalDur += ev.DurationSec
+				}
+				if totalDur <= 0 {
+					totalDur = 1.0
+				}
+				cursor := 0.0
 				for i := range out {
+					u0 := cursor / totalDur
+					cursor += out[i].DurationSec
+					u1 := cursor / totalDur
 					if !out[i].IsRest {
-						out[i].LPFOverride = a
+						out[i].HasCustomLPF = true
+						out[i].LPFStart = lStart + (lEnd-lStart)*u0
+						out[i].LPFEnd = lStart + (lEnd-lStart)*u1
+						out[i].LPFOverride = out[i].LPFStart
 					}
 				}
+			case "delay":
+				dSec, err := parseDelayDuration(val, bpm)
+				if err != nil || dSec <= 0 {
+					return nil, fmt.Errorf("invalid @delay=%s", val)
+				}
+				out = delayEventsPreservingDuration(out, dSec)
 			case "hpf":
 				a, err := strconv.ParseFloat(val, 64)
 				if err != nil || a <= 0 || a >= 1.0 {
@@ -2200,7 +2288,7 @@ func (s *Score) expandNodesToEventsWithDur(nodes []dslNode, defaultInst string, 
 
 		if len(node.modifiers) > 0 {
 			var err error
-			nodeEvents, err = applyNodeModifiers(nodeEvents, node.modifiers)
+			nodeEvents, err = applyNodeModifiers(nodeEvents, node.modifiers, s.BPM)
 			if err != nil {
 				return nil, "", err
 			}
@@ -2415,6 +2503,9 @@ func SynthesizeScoreWithStems(score *Score) ([]byte, [][]byte, error) {
 	if score == nil || len(score.Tracks) == 0 {
 		return nil, nil, fmt.Errorf("synthesize score: score is nil or has no tracks")
 	}
+	if estDur := EstimateScoreDurationSec(score); estDur > MaxScoreDurationSec {
+		return nil, nil, fmt.Errorf("score duration %.2fs exceeds maximum allowed duration %.0fs", estDur, MaxScoreDurationSec)
+	}
 	if strings.EqualFold(score.SynthEngine, "apple") {
 		return SynthesizeScoreAppleWithStems(score)
 	}
@@ -2445,11 +2536,36 @@ func applyScorePostFX(pcm []byte, score *Score) ([]byte, error) {
 	return out[:len(out)&^3], nil
 }
 
+const MaxScoreDurationSec = 600.0
+
+// EstimateScoreDurationSec computes the maximum track duration in seconds before allocating PCM buffers.
+func EstimateScoreDurationSec(score *Score) float64 {
+	if score == nil {
+		return 0
+	}
+	maxSec := 0.0
+	for _, tr := range score.Tracks {
+		var trSec float64
+		for _, ev := range tr.Events {
+			if ev.DurationSec > 0 {
+				trSec += ev.DurationSec
+			}
+		}
+		if trSec > maxSec {
+			maxSec = trSec
+		}
+	}
+	return maxSec
+}
+
 // SynthesizeScoreProceduralWithStems renders all tracks in parallel across CPU cores using the pure-Go
 // YM2612 4-op FM, SN76489 PSG, and procedural DSP engine, returning both the master mix and per-track stems.
 func SynthesizeScoreProceduralWithStems(score *Score) ([]byte, [][]byte, error) {
 	if score == nil || len(score.Tracks) == 0 {
 		return nil, nil, fmt.Errorf("synthesize score: score is nil or has no tracks")
+	}
+	if estDur := EstimateScoreDurationSec(score); estDur > MaxScoreDurationSec {
+		return nil, nil, fmt.Errorf("score duration %.2fs exceeds maximum allowed duration %.0fs", estDur, MaxScoreDurationSec)
 	}
 
 	trackPCMs := make([][]byte, len(score.Tracks))
@@ -2797,13 +2913,17 @@ func renderNoteEventInto(out []byte, numSamples int, ev NoteEvent, rngSeed int64
 		out[idx+3] = byte(rightVal >> 8)
 	}
 
-	lpfAlpha := inst.LPF
-	if ev.LPFOverride > 0 {
-		lpfAlpha = ev.LPFOverride
-	}
-	if lpfAlpha > 0 {
-		filtered := ApplyLowPassFilter(out, lpfAlpha)
-		copy(out, filtered)
+	if ev.HasCustomLPF && ev.LPFStart > 0 && ev.LPFEnd > 0 {
+		applyTimeVaryingLPF(out, ev.LPFStart, ev.LPFEnd)
+	} else {
+		lpfAlpha := inst.LPF
+		if ev.LPFOverride > 0 {
+			lpfAlpha = ev.LPFOverride
+		}
+		if lpfAlpha > 0 {
+			filtered := ApplyLowPassFilter(out, lpfAlpha)
+			copy(out, filtered)
+		}
 	}
 	hpfAlpha := inst.HPF
 	if ev.HPFOverride > 0 {
@@ -2816,6 +2936,36 @@ func renderNoteEventInto(out []byte, numSamples int, ev NoteEvent, rngSeed int64
 	if inst.BitcrushBits > 0 {
 		crushed := ApplyBitcrush(out, inst.BitcrushBits, inst.BitcrushDownsample)
 		copy(out, crushed)
+	}
+}
+
+func applyTimeVaryingLPF(pcm []byte, alphaStart, alphaEnd float64) {
+	alignedLen := len(pcm) &^ 3
+	if alignedLen == 0 {
+		return
+	}
+	numFrames := alignedLen / BytesPerFrame
+	var yL, yR float64
+	denom := float64(max(numFrames-1, 1))
+	for f := range numFrames {
+		u := float64(f) / denom
+		alpha := alphaStart + (alphaEnd-alphaStart)*u
+		if alpha < 0.001 {
+			alpha = 0.001
+		} else if alpha > 1.0 {
+			alpha = 1.0
+		}
+		idx := f * BytesPerFrame
+		xL := float64(int16(uint16(pcm[idx]) | (uint16(pcm[idx+1]) << 8)))
+		xR := float64(int16(uint16(pcm[idx+2]) | (uint16(pcm[idx+3]) << 8)))
+		yL += alpha * (xL - yL)
+		yR += alpha * (xR - yR)
+		oL := int16(math.Max(-32768, math.Min(32767, yL)))
+		oR := int16(math.Max(-32768, math.Min(32767, yR)))
+		pcm[idx] = byte(oL)
+		pcm[idx+1] = byte(oL >> 8)
+		pcm[idx+2] = byte(oR)
+		pcm[idx+3] = byte(oR >> 8)
 	}
 }
 
