@@ -69,6 +69,7 @@ var safeHomeSubdirs = []string{
 	"dev",
 	"code",
 	"go",
+	"work",
 	"workspace",
 	"workspaces",
 }
