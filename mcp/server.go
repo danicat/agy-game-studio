@@ -37,7 +37,7 @@ const (
 	playtestCapturePattern = "playtest://captures/{captureId}/{filename}"
 )
 
-var version = "0.7.0"
+var version = "0.7.1"
 
 // MusicSynthesizeInput defines arguments for the music_synthesize tool.
 type MusicSynthesizeInput struct {

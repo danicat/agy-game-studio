@@ -12,7 +12,7 @@ metadata:
   category: game-dev
   tags: "sprites, art, nano-banana, aseprite, pixel-art, 2d-hd, parallax, chroma-key"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.7.0"
+  version: "0.7.1"
 ---
 
 # Game Art: 2D HD and Pixel-Art Sprite Pipeline

@@ -10,7 +10,7 @@ metadata:
   category: game-dev
   tags: "gdd, mechanics, gamedev, 2d, prototyping, workflow, ebitengine"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.7.0"
+  version: "0.7.1"
 ---
 
 # Game Design and End-to-End 2D Game Lifecycle

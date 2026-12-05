@@ -1,7 +1,7 @@
 {
   "name": "agy-game-studio",
   "displayName": "Game Studio",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Unified 2D game development plugin for Google Antigravity, Go, and Ebitengine bundling 4 skills (game-design, game-art, game-audio, ebitengineer), a Go MCP server (open_playtest, image_generate, music_generate, music_synthesize, sfx_synthesize, sprite_normalize, sprite_compile), and the Game Studio 60 FPS WASM Playtest MCP App (with native 60 FPS DVR MP4 bug recording).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
