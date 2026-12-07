@@ -11,7 +11,7 @@ metadata:
   category: game-dev
   tags: "audio, music, sfx, ym2612, psg, coreaudio, lyria, dsl, wav, ebitengine"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.7.1"
+  version: "0.7.2"
 ---
 
 # Game Audio: Procedural BGM, Multi-Cue SFX Banks, and Lyria 3

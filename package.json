@@ -1,7 +1,7 @@
 {
   "name": "agy-game-studio",
   "displayName": "Game Studio",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Unified Antigravity 2D game development plugin for Go and Ebitengine with 4 bundled skills, a Go MCP server, and the Game Studio 60 FPS WASM Playtest MCP App.",
   "type": "module",
   "repository": {
