@@ -386,7 +386,7 @@ func (s *Service) ListDir(rawDir string) (FsList, error) {
 	}
 
 	roots := s.allowedFsRoots()
-	if !isWithinAnyRoot(targetDir, roots) {
+	if len(roots) > 0 && !isWithinAnyRoot(targetDir, roots) {
 		return FsList{}, fmt.Errorf("access denied: directory %q is outside allowed project directories", targetDir)
 	}
 
@@ -404,7 +404,7 @@ func (s *Service) ListDir(rawDir string) (FsList, error) {
 	if isBlockedSystemPath(realDir) {
 		return FsList{}, fmt.Errorf("access denied: resolved directory %q is a blocked system or credential path", realDir)
 	}
-	if !isWithinAnyRoot(realDir, roots) {
+	if len(roots) > 0 && !isWithinAnyRoot(realDir, roots) {
 		return FsList{}, fmt.Errorf("access denied: resolved directory %q is outside allowed project directories", realDir)
 	}
 
@@ -427,7 +427,7 @@ func (s *Service) ListDir(rawDir string) (FsList, error) {
 		}
 		fullPath := filepath.Join(realDir, name)
 		realEntryPath, err := filepath.EvalSymlinks(fullPath)
-		if err != nil || isBlockedSystemPath(realEntryPath) || !isWithinAnyRoot(realEntryPath, roots) {
+		if err != nil || isBlockedSystemPath(realEntryPath) || (len(roots) > 0 && !isWithinAnyRoot(realEntryPath, roots)) {
 			continue
 		}
 		st, err := os.Stat(realEntryPath)
@@ -465,7 +465,7 @@ func (s *Service) ListDir(rawDir string) (FsList, error) {
 
 	var parentDir *string
 	parentCandidate := filepath.Dir(realDir)
-	if parentCandidate != realDir && !isBlockedSystemPath(parentCandidate) && isWithinAnyRoot(parentCandidate, roots) {
+	if parentCandidate != realDir && !isBlockedSystemPath(parentCandidate) && (len(roots) == 0 || isWithinAnyRoot(parentCandidate, roots)) {
 		parentDir = &parentCandidate
 	}
 

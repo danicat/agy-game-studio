@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package pathjail enforces workspace-root path confinement, symlink escape
-// detection, and system/credential directory blocking across all MCP tools.
+// Package pathjail enforces path normalization, symlink escape detection,
+// and system/credential directory blocking across all MCP tools, with optional
+// root confinement via AGY_GAME_STUDIO_ALLOWED_ROOTS.
 package pathjail
 
 import (
@@ -200,14 +201,19 @@ func IsBlockedSystemPath(candidate string) bool {
 }
 
 // EnvAllowedRoots is an optional path-list environment variable (colon-separated on Unix,
-// semicolon-separated on Windows) that overrides the default project directory allowlist.
+// semicolon-separated on Windows) that enables opt-in root directory confinement.
 const EnvAllowedRoots = "AGY_GAME_STUDIO_ALLOWED_ROOTS"
 
-// AllowedRoots builds the trusted filesystem root allowlist.
-// When AGY_GAME_STUDIO_ALLOWED_ROOTS is set, only those configured directories (plus trusted
-// extraRoots such as plugin dataDir) are allowed. Otherwise, standard user project subdirs,
-// TempDir, CWD, and extraRoots are allowed. Blocked system/credential paths are never added.
+// AllowedRoots returns the opt-in filesystem root allowlist when AGY_GAME_STUDIO_ALLOWED_ROOTS
+// is set (plus trusted extraRoots such as plugin dataDir). When AGY_GAME_STUDIO_ALLOWED_ROOTS
+// is unset, nil is returned so arbitrary user project directories and git worktrees are allowed
+// (while IsBlockedSystemPath still blocks OS system and credential directories).
 func AllowedRoots(extraRoots ...string) []string {
+	envVal := strings.TrimSpace(os.Getenv(EnvAllowedRoots))
+	if envVal == "" {
+		return nil
+	}
+
 	var roots []string
 	seen := make(map[string]struct{})
 	addRoot := func(p string) {
@@ -233,31 +239,10 @@ func AllowedRoots(extraRoots ...string) []string {
 		}
 	}
 
-	if envVal := strings.TrimSpace(os.Getenv(EnvAllowedRoots)); envVal != "" {
-		for _, entry := range filepath.SplitList(envVal) {
-			if norm, err := NormalizePath(entry, ""); err == nil {
-				addRoot(norm)
-			}
+	for _, entry := range filepath.SplitList(envVal) {
+		if norm, err := NormalizePath(entry, ""); err == nil {
+			addRoot(norm)
 		}
-		for _, extra := range extraRoots {
-			if norm, err := NormalizePath(extra, ""); err == nil {
-				addRoot(norm)
-			}
-		}
-		return roots
-	}
-
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		for _, sub := range safeHomeSubdirs {
-			subPath := filepath.Join(home, sub)
-			if st, err := os.Stat(subPath); err == nil && st.IsDir() {
-				addRoot(subPath)
-			}
-		}
-	}
-	addRoot(os.TempDir())
-	if cwd, err := os.Getwd(); err == nil {
-		addRoot(cwd)
 	}
 	for _, extra := range extraRoots {
 		if norm, err := NormalizePath(extra, ""); err == nil {
@@ -296,7 +281,8 @@ func evalSymlinksClosest(path string) (string, error) {
 }
 
 // ValidatePath normalizes rawPath (relative to baseDir when non-empty) and verifies
-// both the cleaned path and its symlink-resolved path are inside AllowedRoots and not blocked.
+// both the cleaned path and its symlink-resolved path are not blocked system/credential
+// paths (and stay within AllowedRoots when AGY_GAME_STUDIO_ALLOWED_ROOTS is explicitly set).
 func ValidatePath(rawPath, baseDir string, extraRoots ...string) (string, error) {
 	norm, err := NormalizePath(rawPath, baseDir)
 	if err != nil {
@@ -306,7 +292,7 @@ func ValidatePath(rawPath, baseDir string, extraRoots ...string) (string, error)
 		return "", fmt.Errorf("access denied: path %q is a blocked system or credential path", norm)
 	}
 	roots := AllowedRoots(extraRoots...)
-	if !IsWithinAnyRoot(norm, roots) {
+	if len(roots) > 0 && !IsWithinAnyRoot(norm, roots) {
 		return "", fmt.Errorf("access denied: path %q is outside allowed workspace directories", norm)
 	}
 	realPath, err := evalSymlinksClosest(norm)
@@ -316,7 +302,7 @@ func ValidatePath(rawPath, baseDir string, extraRoots ...string) (string, error)
 	if IsBlockedSystemPath(realPath) {
 		return "", fmt.Errorf("access denied: resolved path %q is a blocked system or credential path", realPath)
 	}
-	if !IsWithinAnyRoot(realPath, roots) {
+	if len(roots) > 0 && !IsWithinAnyRoot(realPath, roots) {
 		return "", fmt.Errorf("access denied: resolved path %q escapes allowed workspace directories", realPath)
 	}
 	return norm, nil

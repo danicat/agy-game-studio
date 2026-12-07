@@ -421,6 +421,32 @@ func TestFsDefaultsAndMp4Capture(t *testing.T) {
 		t.Fatalf("unexpected ListDir result: %+v", listed)
 	}
 
+	// Antigravity git worktrees and arbitrary project folders under $HOME work without hardcoded allowlist blocks
+	worktreeDir := filepath.Join(fakeHome, ".gemini", "antigravity", "worktrees", "chibiten", "add_sega_cd_support")
+	if err := os.MkdirAll(worktreeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktreeDir, "go.mod"), []byte("module example.com/chibiten\n\ngo 1.26\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktreeDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtListed, err := svc.ListDir(worktreeDir)
+	if err != nil {
+		t.Fatalf("expected ListDir on Antigravity worktree %q to succeed, got: %v", worktreeDir, err)
+	}
+	if !wtListed.HasGoMod || wtListed.DefaultPkg != "." {
+		t.Fatalf("unexpected worktree ListDir result: %+v", wtListed)
+	}
+	wtResolved, err := svc.ResolveWorkspace(worktreeDir, "")
+	if err != nil {
+		t.Fatalf("expected ResolveWorkspace on Antigravity worktree %q to succeed, got: %v", worktreeDir, err)
+	}
+	if !wtResolved.HasGoMod || wtResolved.Pkg != "." {
+		t.Fatalf("unexpected worktree ResolveWorkspace result: %+v", wtResolved)
+	}
+
 	// SaveCaptureBytes stages video/mp4 captures and serves them via ReadCapture
 	mp4Stub := []byte{
 		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p',

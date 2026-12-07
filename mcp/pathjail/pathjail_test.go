@@ -90,3 +90,25 @@ func TestEnvAllowedRootsOverride(t *testing.T) {
 		t.Fatalf("expected path outside %s to be rejected", EnvAllowedRoots)
 	}
 }
+
+func TestValidatePathAllowsWorktreesAndArbitraryProjectDirs(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv(EnvAllowedRoots, "")
+
+	worktreeDir := filepath.Join(fakeHome, ".gemini", "antigravity", "worktrees", "chibiten", "add_sega_cd_support")
+	customDir := filepath.Join(fakeHome, "custom_games", "retro_shooter")
+	for _, dir := range []string{worktreeDir, customDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(dir, "assets", "laser.wav")
+		got, err := ValidatePath(target, "")
+		if err != nil {
+			t.Fatalf("expected path %q to be allowed without hardcoded allowlist, got error: %v", target, err)
+		}
+		if got != filepath.Clean(target) {
+			t.Fatalf("expected %q, got %q", target, got)
+		}
+	}
+}
