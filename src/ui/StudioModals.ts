@@ -20,6 +20,10 @@ import {
   fetchFsList,
   type EnvStatus,
   type FsInfoResponse,
+  type MCPAuthMode,
+  type MCPConfigUpdate,
+  type MCPConfigView,
+  type PlaytestStatePayload,
 } from '../utils/api.ts';
 import type { StudioThemePreference } from '../utils/mcpApp.ts';
 import { StudioNotifier } from './PlaytestStudioUI.ts';
@@ -39,11 +43,13 @@ export interface StudioSettingsDialogOptions {
   muted: boolean;
   theme: StudioThemePreference;
   envStatus?: EnvStatus;
-  refreshEnvStatus?: () => Promise<EnvStatus | undefined>;
+  mcpConfig?: MCPConfigView;
+  refreshState?: () => Promise<PlaytestStatePayload | undefined>;
   onPkgChange: (pkg: string) => Promise<void> | void;
   onDvrDurationChange: (sec: number) => Promise<void> | void;
   onMutedChange: (muted: boolean) => Promise<void> | void;
   onThemeChange: (theme: StudioThemePreference) => Promise<void> | void;
+  onReloadMcpServer?: (update?: MCPConfigUpdate) => Promise<PlaytestStatePayload>;
 }
 
 function escapeHtml(str: string): string {
@@ -91,11 +97,9 @@ function renderQuickDirPills(
 }
 
 /**
- * Native <dialog closedby="any"> Settings dialog (Cmd+,) implementing the 3-Layer
- * Configuration Boundary:
- *   1. Environment (Read-only host/MCP env & Go WASM toolchain readiness)
- *   2. Workspace (<repo>): Active Go package, rolling DVR duration, default audio mute
- *   3. Appearance: Theme (Follow Host | Light | Dark)
+ * Native <dialog closedby="any"> Settings dialog (Cmd+,) with General and MCP Server tabs:
+ *   - General: project package, rolling DVR duration, mute, and theme
+ *   - MCP Server: server status, Google Cloud project, region, auth mode, Gemini API key, and Reload MCP Server
  */
 export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): void {
   const existing = document.getElementById('studio-settings-dialog') as HTMLDialogElement | null;
@@ -116,9 +120,16 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
   const genAiOk = Boolean(env?.genAiConfigured);
   const genAiDetail =
     env?.genAiDetail ||
-    'Managed by your system environment or Antigravity config.';
+    'Managed by your system environment or Game Studio MCP Server settings.';
   const goToolchain = env?.goToolchain || 'Checking...';
   const wasmReady = env?.wasmReady ?? false;
+
+  let mcpConfig: MCPConfigView = {
+    authMode: options.mcpConfig?.authMode || 'auto',
+    googleCloudProject: options.mcpConfig?.googleCloudProject || '',
+    googleCloudLocation: options.mcpConfig?.googleCloudLocation || '',
+    hasGeminiApiKey: Boolean(options.mcpConfig?.hasGeminiApiKey),
+  };
 
   const pkgChoices =
     options.packages && options.packages.length > 0
@@ -130,6 +141,10 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
   const dvrChoices = [10, 30, 60, 120];
   let currentDvr = options.dvrDurationSec;
   let currentTheme = options.theme;
+  let activeTab: 'general' | 'mcp' = 'general';
+  let selectedAuthMode: MCPAuthMode = mcpConfig.authMode;
+  let clearKeyPending = false;
+  let isReloadingMcp = false;
 
   dialog.innerHTML = `
     <div class="dialog-header">
@@ -142,70 +157,157 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
       </button>
     </div>
 
+    <div class="settings-tabs-bar" role="tablist" aria-label="Settings sections">
+      <button type="button" role="tab" id="tab-settings-general" class="settings-tab-btn" data-settings-tab="general" aria-selected="true" aria-controls="panel-settings-general">General</button>
+      <button type="button" role="tab" id="tab-settings-mcp" class="settings-tab-btn" data-settings-tab="mcp" aria-selected="false" aria-controls="panel-settings-mcp">MCP Server</button>
+    </div>
+
     <div class="dialog-body">
-      <section class="settings-section" aria-label="Account and tools">
-        <div class="settings-section-title">Account &amp; Tools</div>
-        <div class="env-status-card">
-          <div class="env-status-row">
-            <span class="env-status-label">AI Art &amp; Music</span>
-            <span id="settings-genai-pill" class="env-status-pill ${genAiOk ? 'ok' : ''}">${escapeHtml(genAiMode)}</span>
+      <div id="panel-settings-general" class="settings-tab-panel" role="tabpanel" aria-labelledby="tab-settings-general">
+        <section class="settings-section" aria-label="Project settings">
+          <div class="settings-section-title">Project (${escapeHtml(wsName)})</div>
+
+          <label class="settings-row">
+            <span>Game package</span>
+            <select id="settings-pkg-select" class="select-compact" aria-label="Game package">
+              ${pkgChoices
+                .map(
+                  (p) =>
+                    `<option value="${escapeAttr(p)}" ${p === options.pkg ? 'selected' : ''}>${escapeHtml(p)}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+
+          <div class="settings-row">
+            <span>Replay clip length</span>
+            <div class="seg-control" role="group" aria-label="Replay clip length">
+              ${dvrChoices
+                .map(
+                  (sec) =>
+                    `<button type="button" class="seg-btn mono" data-dvr-sec="${sec}" aria-pressed="${String(currentDvr === sec)}">${sec}s</button>`
+                )
+                .join('')}
+            </div>
           </div>
-          <div class="env-status-row">
-            <span class="env-status-label">Go Compiler</span>
-            <span id="settings-go-pill" class="env-status-pill ${wasmReady ? 'ok' : 'warn'}">${escapeHtml(goToolchain)}</span>
+
+          <label class="settings-row">
+            <span>Start muted</span>
+            <input type="checkbox" id="settings-muted-checkbox" class="settings-checkbox" ${options.muted ? 'checked' : ''} />
+          </label>
+        </section>
+
+        <hr class="settings-divider" />
+
+        <section class="settings-section" aria-label="Appearance">
+          <div class="settings-section-title">Appearance</div>
+          <div class="settings-row">
+            <span>Theme</span>
+            <div class="seg-control" role="group" aria-label="Theme preference">
+              <button type="button" class="seg-btn" data-theme-pref="host" aria-pressed="${String(currentTheme === 'host')}">Follow Host</button>
+              <button type="button" class="seg-btn" data-theme-pref="light" aria-pressed="${String(currentTheme === 'light')}">Light</button>
+              <button type="button" class="seg-btn" data-theme-pref="dark" aria-pressed="${String(currentTheme === 'dark')}">Dark</button>
+            </div>
           </div>
-          <p id="settings-genai-detail" class="env-status-hint">${escapeHtml(genAiDetail)}</p>
-        </div>
-      </section>
+        </section>
+      </div>
 
-      <hr class="settings-divider" />
-
-      <section class="settings-section" aria-label="Project settings">
-        <div class="settings-section-title">Project (${escapeHtml(wsName)})</div>
-
-        <label class="settings-row">
-          <span>Game package</span>
-          <select id="settings-pkg-select" class="select-compact" aria-label="Game package">
-            ${pkgChoices
-              .map(
-                (p) =>
-                  `<option value="${escapeAttr(p)}" ${p === options.pkg ? 'selected' : ''}>${escapeHtml(p)}</option>`
-              )
-              .join('')}
-          </select>
-        </label>
-
-        <div class="settings-row">
-          <span>Replay clip length</span>
-          <div class="seg-control" role="group" aria-label="Replay clip length">
-            ${dvrChoices
-              .map(
-                (sec) =>
-                  `<button type="button" class="seg-btn mono" data-dvr-sec="${sec}" aria-pressed="${String(currentDvr === sec)}">${sec}s</button>`
-              )
-              .join('')}
+      <div id="panel-settings-mcp" class="settings-tab-panel" role="tabpanel" aria-labelledby="tab-settings-mcp" hidden>
+        <section class="settings-section" aria-label="MCP server status">
+          <div class="settings-section-title">Status</div>
+          <div class="env-status-card">
+            <div class="env-status-row">
+              <span class="env-status-label">AI Art &amp; Music</span>
+              <span data-env-genai-pill class="env-status-pill ${genAiOk ? 'ok' : ''}">${escapeHtml(genAiMode)}</span>
+            </div>
+            <div class="env-status-row">
+              <span class="env-status-label">Go Compiler</span>
+              <span data-env-go-pill class="env-status-pill ${wasmReady ? 'ok' : 'warn'}">${escapeHtml(goToolchain)}</span>
+            </div>
+            <p data-env-genai-detail class="env-status-hint">${escapeHtml(genAiDetail)}</p>
           </div>
-        </div>
+        </section>
 
-        <label class="settings-row">
-          <span>Start muted</span>
-          <input type="checkbox" id="settings-muted-checkbox" class="settings-checkbox" ${options.muted ? 'checked' : ''} />
-        </label>
-      </section>
+        <hr class="settings-divider" />
 
-      <hr class="settings-divider" />
+        <section class="settings-section" aria-label="MCP server configuration">
+          <div class="settings-section-title">Google Cloud &amp; Auth</div>
 
-      <section class="settings-section" aria-label="Appearance">
-        <div class="settings-section-title">Appearance</div>
-        <div class="settings-row">
-          <span>Theme</span>
-          <div class="seg-control" role="group" aria-label="Theme preference">
-            <button type="button" class="seg-btn" data-theme-pref="host" aria-pressed="${String(currentTheme === 'host')}">Follow Host</button>
-            <button type="button" class="seg-btn" data-theme-pref="light" aria-pressed="${String(currentTheme === 'light')}">Light</button>
-            <button type="button" class="seg-btn" data-theme-pref="dark" aria-pressed="${String(currentTheme === 'dark')}">Dark</button>
+          <div class="settings-row">
+            <span>Auth mode</span>
+            <div class="seg-control" role="group" aria-label="Auth mode">
+              <button type="button" class="seg-btn" data-mcp-auth="auto" aria-pressed="${String(selectedAuthMode === 'auto')}">Auto</button>
+              <button type="button" class="seg-btn" data-mcp-auth="vertex" aria-pressed="${String(selectedAuthMode === 'vertex')}">Vertex AI</button>
+              <button type="button" class="seg-btn" data-mcp-auth="apikey" aria-pressed="${String(selectedAuthMode === 'apikey')}">API Key</button>
+            </div>
           </div>
-        </div>
-      </section>
+
+          <label class="settings-field">
+            <span class="settings-field-label">Google Cloud project</span>
+            <input
+              type="text"
+              id="settings-mcp-project"
+              class="settings-text-input mono"
+              value="${escapeAttr(mcpConfig.googleCloudProject)}"
+              placeholder="Default from environment"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+
+          <label class="settings-field">
+            <span class="settings-field-label">Region</span>
+            <input
+              type="text"
+              id="settings-mcp-location"
+              class="settings-text-input mono"
+              list="settings-mcp-regions"
+              value="${escapeAttr(mcpConfig.googleCloudLocation)}"
+              placeholder="global"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <datalist id="settings-mcp-regions">
+              <option value="global"></option>
+              <option value="us-central1"></option>
+              <option value="us-east1"></option>
+              <option value="us-west1"></option>
+              <option value="europe-west4"></option>
+              <option value="asia-northeast1"></option>
+            </datalist>
+          </label>
+
+          <div class="settings-field">
+            <label class="settings-field-label" for="settings-mcp-apikey">Gemini API key</label>
+            <div class="settings-secret-row">
+              <input
+                type="password"
+                id="settings-mcp-apikey"
+                class="settings-text-input mono"
+                value=""
+                placeholder="${mcpConfig.hasGeminiApiKey ? 'Saved (leave blank to keep)' : 'Optional'}"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                id="btn-mcp-clear-key"
+                class="btn btn-sm btn-outline"
+                ${mcpConfig.hasGeminiApiKey ? '' : 'hidden'}
+              >Clear</button>
+            </div>
+          </div>
+
+          <p class="env-status-hint">Leave blank to use your system environment or gcloud sign-in. Saved locally.</p>
+
+          <div class="settings-mcp-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-mcp-reload">
+              ${ICONS.rebuild}
+              <span id="btn-mcp-reload-label">Reload MCP Server</span>
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
 
     <div class="dialog-footer">
@@ -224,23 +326,185 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
     if (statusTextEl) statusTextEl.textContent = msg;
   };
 
+  const tabButtons = dialog.querySelectorAll<HTMLButtonElement>('[data-settings-tab]');
+  const generalPanel = dialog.querySelector('#panel-settings-general') as HTMLElement | null;
+  const mcpPanel = dialog.querySelector('#panel-settings-mcp') as HTMLElement | null;
+
+  const setActiveTab = (nextTab: 'general' | 'mcp') => {
+    activeTab = nextTab;
+    tabButtons.forEach((btn) => {
+      const isSelected = btn.dataset.settingsTab === activeTab;
+      btn.setAttribute('aria-selected', String(isSelected));
+    });
+    if (generalPanel) generalPanel.hidden = activeTab !== 'general';
+    if (mcpPanel) mcpPanel.hidden = activeTab !== 'mcp';
+  };
+
+  tabButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.settingsTab === 'mcp' ? 'mcp' : 'general';
+      setActiveTab(target);
+    });
+  });
+
+  const projectInput = dialog.querySelector('#settings-mcp-project') as HTMLInputElement | null;
+  const locationInput = dialog.querySelector('#settings-mcp-location') as HTMLInputElement | null;
+  const apiKeyInput = dialog.querySelector('#settings-mcp-apikey') as HTMLInputElement | null;
+  const clearKeyBtn = dialog.querySelector('#btn-mcp-clear-key') as HTMLButtonElement | null;
+  const authButtons = dialog.querySelectorAll<HTMLButtonElement>('[data-mcp-auth]');
+  const reloadMcpBtn = dialog.querySelector('#btn-mcp-reload') as HTMLButtonElement | null;
+
+  const isMcpDirty = (): boolean => {
+    const curProject = (projectInput?.value || '').trim();
+    const curLocation = (locationInput?.value || '').trim();
+    const curKey = (apiKeyInput?.value || '').trim();
+    return (
+      selectedAuthMode !== mcpConfig.authMode ||
+      curProject !== mcpConfig.googleCloudProject ||
+      curLocation !== mcpConfig.googleCloudLocation ||
+      curKey !== '' ||
+      clearKeyPending
+    );
+  };
+
+  const syncReloadButtonUI = () => {
+    if (!reloadMcpBtn) return;
+    reloadMcpBtn.disabled = isReloadingMcp;
+    if (isReloadingMcp) {
+      reloadMcpBtn.innerHTML = `${ICONS.spinner}<span>Reloading MCP Server...</span>`;
+      return;
+    }
+    const label = isMcpDirty() ? 'Save & Reload MCP Server' : 'Reload MCP Server';
+    reloadMcpBtn.innerHTML = `${ICONS.rebuild}<span>${label}</span>`;
+  };
+
+  const syncMcpFormFromConfig = (nextCfg: MCPConfigView | undefined, overwriteInputs: boolean) => {
+    if (!nextCfg || !dialog.isConnected) return;
+    mcpConfig = {
+      authMode: nextCfg.authMode || 'auto',
+      googleCloudProject: nextCfg.googleCloudProject || '',
+      googleCloudLocation: nextCfg.googleCloudLocation || '',
+      hasGeminiApiKey: Boolean(nextCfg.hasGeminiApiKey),
+    };
+    if (overwriteInputs) {
+      selectedAuthMode = mcpConfig.authMode;
+      authButtons.forEach((b) =>
+        b.setAttribute('aria-pressed', String(b.dataset.mcpAuth === selectedAuthMode))
+      );
+      if (projectInput) projectInput.value = mcpConfig.googleCloudProject;
+      if (locationInput) locationInput.value = mcpConfig.googleCloudLocation;
+      if (apiKeyInput) {
+        apiKeyInput.value = '';
+        apiKeyInput.placeholder = mcpConfig.hasGeminiApiKey
+          ? 'Saved (leave blank to keep)'
+          : 'Optional';
+      }
+      clearKeyPending = false;
+      if (clearKeyBtn) {
+        clearKeyBtn.hidden = !mcpConfig.hasGeminiApiKey;
+        clearKeyBtn.disabled = false;
+      }
+    }
+    syncReloadButtonUI();
+  };
+
   const applyEnvStatus = (nextEnv: EnvStatus | undefined) => {
     if (!nextEnv || !dialog.isConnected) return;
-    const genAiPill = dialog.querySelector('#settings-genai-pill');
-    const goPill = dialog.querySelector('#settings-go-pill');
-    const detailEl = dialog.querySelector('#settings-genai-detail');
-    if (genAiPill) {
-      genAiPill.textContent = nextEnv.genAiMode;
-      genAiPill.className = `env-status-pill ${nextEnv.genAiConfigured ? 'ok' : ''}`;
+    dialog.querySelectorAll('[data-env-genai-pill]').forEach((el) => {
+      el.textContent = nextEnv.genAiMode;
+      el.className = `env-status-pill ${nextEnv.genAiConfigured ? 'ok' : ''}`;
+    });
+    dialog.querySelectorAll('[data-env-go-pill]').forEach((el) => {
+      el.textContent = nextEnv.goToolchain;
+      el.className = `env-status-pill ${nextEnv.wasmReady ? 'ok' : 'warn'}`;
+    });
+    dialog.querySelectorAll('[data-env-genai-detail]').forEach((el) => {
+      el.textContent = nextEnv.genAiDetail;
+    });
+  };
+
+  const markMcpDirty = () => {
+    if (isMcpDirty()) {
+      setStatus('Unsaved MCP changes');
+    } else {
+      setStatus('Saved');
     }
-    if (goPill) {
-      goPill.textContent = nextEnv.goToolchain;
-      goPill.className = `env-status-pill ${nextEnv.wasmReady ? 'ok' : 'warn'}`;
+    syncReloadButtonUI();
+  };
+
+  authButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = (btn.dataset.mcpAuth || 'auto') as MCPAuthMode;
+      selectedAuthMode = mode;
+      authButtons.forEach((b) =>
+        b.setAttribute('aria-pressed', String(b.dataset.mcpAuth === selectedAuthMode))
+      );
+      markMcpDirty();
+    });
+  });
+
+  projectInput?.addEventListener('input', markMcpDirty);
+  locationInput?.addEventListener('input', markMcpDirty);
+  apiKeyInput?.addEventListener('input', () => {
+    if ((apiKeyInput.value || '').trim() !== '') {
+      clearKeyPending = false;
     }
-    if (detailEl) {
-      detailEl.textContent = nextEnv.genAiDetail;
+    markMcpDirty();
+  });
+
+  clearKeyBtn?.addEventListener('click', () => {
+    clearKeyPending = true;
+    if (apiKeyInput) {
+      apiKeyInput.value = '';
+      apiKeyInput.placeholder = 'Will be cleared on reload';
+    }
+    clearKeyBtn.hidden = true;
+    markMcpDirty();
+  });
+
+  const handleReloadMcp = async () => {
+    if (isReloadingMcp || !options.onReloadMcpServer) return;
+    isReloadingMcp = true;
+    setStatus('Reloading MCP server...');
+    syncReloadButtonUI();
+    try {
+      const update: MCPConfigUpdate = {
+        authMode: selectedAuthMode,
+        googleCloudProject: (projectInput?.value || '').trim(),
+        googleCloudLocation: (locationInput?.value || '').trim(),
+      };
+      const typedKey = (apiKeyInput?.value || '').trim();
+      if (typedKey !== '') {
+        update.geminiApiKey = typedKey;
+      } else if (clearKeyPending) {
+        update.clearGeminiApiKey = true;
+      }
+      const freshState = await options.onReloadMcpServer(update);
+      applyEnvStatus(freshState.envStatus);
+      syncMcpFormFromConfig(freshState.mcpConfig, true);
+      setStatus('MCP server reloaded');
+      StudioNotifier.success('MCP server configuration reloaded', 2400);
+    } catch (err: any) {
+      setStatus('MCP reload failed');
+      StudioNotifier.error('Failed to reload MCP server', err?.message || String(err));
+    } finally {
+      isReloadingMcp = false;
+      syncReloadButtonUI();
     }
   };
+
+  reloadMcpBtn?.addEventListener('click', () => {
+    void handleReloadMcp();
+  });
+
+  [projectInput, locationInput, apiKeyInput].forEach((input) => {
+    input?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void handleReloadMcp();
+      }
+    });
+  });
 
   const cleanup = () => {
     dialog.remove();
@@ -321,8 +585,17 @@ export function openStudioSettingsDialog(options: StudioSettingsDialogOptions): 
 
   dialog.showModal();
 
-  if (options.refreshEnvStatus) {
-    void options.refreshEnvStatus().then(applyEnvStatus).catch(() => {});
+  if (options.refreshState) {
+    void options
+      .refreshState()
+      .then((fresh) => {
+        if (!fresh) return;
+        applyEnvStatus(fresh.envStatus);
+        if (!isMcpDirty()) {
+          syncMcpFormFromConfig(fresh.mcpConfig, true);
+        }
+      })
+      .catch(() => {});
   }
 }
 

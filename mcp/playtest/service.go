@@ -179,6 +179,11 @@ func (s *Service) GetState() PersistedState {
 
 // UpdatePreferences eagerly persists workspace, package, mute, DVR duration, and UI theme settings.
 func (s *Service) UpdatePreferences(workspace, pkg *string, muted *bool, dvrDurationSec *int, theme *string) (PersistedState, error) {
+	return s.UpdateAllPreferences(workspace, pkg, muted, dvrDurationSec, theme, nil)
+}
+
+// UpdateAllPreferences atomically persists Playtest preferences and optional MCP server overrides.
+func (s *Service) UpdateAllPreferences(workspace, pkg *string, muted *bool, dvrDurationSec *int, theme *string, mcpUpd *MCPConfigUpdate) (PersistedState, error) {
 	var normWS string
 	if workspace != nil && strings.TrimSpace(*workspace) != "" {
 		w, err := s.ValidateWorkspacePath(*workspace)
@@ -208,7 +213,48 @@ func (s *Service) UpdatePreferences(workspace, pkg *string, muted *bool, dvrDura
 		if theme != nil {
 			st.Theme = NormalizeTheme(*theme)
 		}
+		if mcpUpd != nil {
+			applyMCPConfigUpdate(&st.MCPConfig, *mcpUpd)
+		}
 	})
+}
+
+// UpdateMCPConfig persists partial MCP server configuration overrides.
+func (s *Service) UpdateMCPConfig(upd MCPConfigUpdate) (PersistedState, error) {
+	return s.state.Update(func(st *PersistedState) {
+		applyMCPConfigUpdate(&st.MCPConfig, upd)
+	})
+}
+
+// ReloadState reloads playtest-state.json fresh from disk into memory.
+func (s *Service) ReloadState() (PersistedState, error) {
+	st, err := s.state.Reload()
+	if err != nil {
+		s.logError("mcp", "failed to reload state from disk: %v", err)
+		return PersistedState{}, err
+	}
+	return st, nil
+}
+
+func applyMCPConfigUpdate(cfg *MCPConfig, upd MCPConfigUpdate) {
+	if upd.AuthMode != nil {
+		cfg.AuthMode = NormalizeMCPAuthMode(*upd.AuthMode)
+	}
+	if upd.GoogleCloudProject != nil {
+		cfg.GoogleCloudProject = strings.TrimSpace(*upd.GoogleCloudProject)
+	}
+	if upd.GoogleCloudLocation != nil {
+		cfg.GoogleCloudLocation = strings.TrimSpace(*upd.GoogleCloudLocation)
+	}
+	if upd.ClearGeminiAPIKey != nil && *upd.ClearGeminiAPIKey {
+		cfg.GeminiAPIKey = ""
+	}
+	if upd.GeminiAPIKey != nil {
+		trimmed := strings.TrimSpace(*upd.GeminiAPIKey)
+		if trimmed != "" {
+			cfg.GeminiAPIKey = trimmed
+		}
+	}
 }
 
 // Close shuts down the ephemeral HTTP bridge cleanly.

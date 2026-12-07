@@ -30,8 +30,11 @@ import {
   attachBuildErrorToChat,
   sendStudioErrorToChat,
   savePreferences,
+  reloadMcpServer,
   type BuildWasmFailure,
   type EnvStatus,
+  type MCPConfigUpdate,
+  type MCPConfigView,
   type OpenPlaytestPayload,
   type PlaytestStatePayload,
 } from '../utils/api.ts';
@@ -472,6 +475,7 @@ export class PlaytestStudioUI {
   private lastBuildFailure: BuildWasmFailure | null = null;
   private hostCaps: PlaytestHostCapabilities = getHostCapabilities();
   private envStatus: EnvStatus | undefined;
+  private mcpConfig: MCPConfigView | undefined;
 
   // Zone 4 Agent Dock state
   private captureMode: 'frame' | 'clip' = 'frame';
@@ -751,6 +755,9 @@ export class PlaytestStudioUI {
     if (state.envStatus) {
       this.envStatus = state.envStatus;
     }
+    if (state.mcpConfig) {
+      this.mcpConfig = state.mcpConfig;
+    }
     if (Array.isArray(state.packages) && state.packages.length > 0) {
       this.discoveredPackages = [...state.packages];
     }
@@ -855,13 +862,17 @@ export class PlaytestStudioUI {
       muted: this.runner.isMuted(),
       theme: getThemePreference(),
       envStatus: this.envStatus,
-      refreshEnvStatus: async () => {
-        if (!this.hostCaps.canCallServerTools) return this.envStatus;
-        const fresh = await fetchPlaytestSessionState();
-        if (fresh.envStatus) {
-          this.envStatus = fresh.envStatus;
+      mcpConfig: this.mcpConfig,
+      refreshState: async () => {
+        if (!this.hostCaps.canCallServerTools) {
+          return {
+            envStatus: this.envStatus,
+            mcpConfig: this.mcpConfig,
+          };
         }
-        return this.envStatus;
+        const fresh = await fetchPlaytestSessionState();
+        this.applyPlaytestState(fresh);
+        return fresh;
       },
       onPkgChange: async (nextPkg: string) => {
         this.activePkg = (nextPkg || '.').trim() || '.';
@@ -879,6 +890,14 @@ export class PlaytestStudioUI {
       onThemeChange: async (theme: StudioThemePreference) => {
         setThemePreference(theme);
         await savePreferences({ theme });
+      },
+      onReloadMcpServer: async (update?: MCPConfigUpdate) => {
+        if (!this.hostCaps.canCallServerTools) {
+          throw new Error('Not connected to the Game Studio MCP server.');
+        }
+        const fresh = await reloadMcpServer(update);
+        this.applyPlaytestState(fresh);
+        return fresh;
       },
     });
   }

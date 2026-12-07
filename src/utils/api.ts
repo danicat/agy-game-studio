@@ -25,6 +25,23 @@ import {
   type StudioThemePreference,
 } from './mcpApp.ts';
 
+export type MCPAuthMode = 'auto' | 'vertex' | 'apikey';
+
+export interface MCPConfigView {
+  authMode: MCPAuthMode;
+  googleCloudProject: string;
+  googleCloudLocation: string;
+  hasGeminiApiKey: boolean;
+}
+
+export interface MCPConfigUpdate {
+  authMode?: MCPAuthMode;
+  googleCloudProject?: string;
+  googleCloudLocation?: string;
+  geminiApiKey?: string;
+  clearGeminiApiKey?: boolean;
+}
+
 export interface EnvStatus {
   genAiMode: string;
   genAiConfigured: boolean;
@@ -49,6 +66,8 @@ export interface PlaytestStatePayload extends OpenPlaytestPayload {
   captureUploadUrl?: string;
   uploadToken?: string;
   envStatus?: EnvStatus;
+  mcpConfig?: MCPConfigView;
+  reloadedAt?: string;
 }
 
 export interface FsInfoResponse {
@@ -169,9 +188,34 @@ export async function savePreferences(prefs: {
   muted?: boolean;
   dvrDurationSec?: number;
   theme?: StudioThemePreference;
+  authMode?: MCPAuthMode;
+  googleCloudProject?: string;
+  googleCloudLocation?: string;
+  geminiApiKey?: string;
+  clearGeminiApiKey?: boolean;
 }): Promise<void> {
   if (!getHostCapabilities().connected) return;
   await callPlaytestTool('playtest_set_preferences', prefs);
+}
+
+export async function reloadMcpServer(
+  update?: MCPConfigUpdate
+): Promise<PlaytestStatePayload> {
+  const args: Record<string, unknown> = {};
+  if (update) {
+    if (update.authMode !== undefined) args.authMode = update.authMode;
+    if (update.googleCloudProject !== undefined) args.googleCloudProject = update.googleCloudProject;
+    if (update.googleCloudLocation !== undefined) args.googleCloudLocation = update.googleCloudLocation;
+    if (update.geminiApiKey !== undefined && update.geminiApiKey.trim() !== '') {
+      args.geminiApiKey = update.geminiApiKey.trim();
+    }
+    if (update.clearGeminiApiKey) args.clearGeminiApiKey = true;
+  }
+  const state = await callPlaytestTool<PlaytestStatePayload>('playtest_reload_mcp', args);
+  if (typeof state.captureUploadUrl === 'string' && typeof state.uploadToken === 'string') {
+    setCaptureUploadConfig(state.captureUploadUrl, state.uploadToken);
+  }
+  return state;
 }
 
 export async function clearAttachedChatContext(): Promise<void> {

@@ -440,3 +440,75 @@ func TestFsDefaultsAndMp4Capture(t *testing.T) {
 		t.Fatalf("ReadCapture(mp4) mismatch: err=%v mime=%q len=%d", err, readMp4Mime, len(readMp4))
 	}
 }
+
+func TestMCPConfigPersistenceReloadAndPermissions(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "mcp-cfg-data")
+	svc, err := NewService(Config{
+		DataDir:      dataDir,
+		BuildTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	mode := "vertex"
+	proj := "my-studio-proj"
+	loc := "us-central1"
+	key := "secret-token-xyz"
+	st, err := svc.UpdateMCPConfig(MCPConfigUpdate{
+		AuthMode:            &mode,
+		GoogleCloudProject:  &proj,
+		GoogleCloudLocation: &loc,
+		GeminiAPIKey:        &key,
+	})
+	if err != nil {
+		t.Fatalf("UpdateMCPConfig failed: %v", err)
+	}
+	if st.MCPConfig.AuthMode != "vertex" || st.MCPConfig.GoogleCloudProject != proj || st.MCPConfig.GoogleCloudLocation != loc || st.MCPConfig.GeminiAPIKey != key {
+		t.Fatalf("unexpected saved MCPConfig: %+v", st.MCPConfig)
+	}
+
+	view := st.Sanitized()
+	if !view.MCPConfig.HasGeminiAPIKey || view.MCPConfig.GoogleCloudProject != proj || view.MCPConfig.GoogleCloudLocation != loc {
+		t.Fatalf("unexpected Sanitized view: %+v", view)
+	}
+	rawView, _ := json.Marshal(view)
+	if strings.Contains(string(rawView), key) {
+		t.Fatalf("Sanitized view must never contain raw API key: %s", string(rawView))
+	}
+
+	// Verify 0600 permissions on playtest-state.json
+	statePath := filepath.Join(dataDir, "playtest-state.json")
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat playtest-state.json: %v", err)
+	}
+	if perms := info.Mode().Perm(); perms != 0o600 {
+		t.Fatalf("expected playtest-state.json mode 0600, got %04o", perms)
+	}
+
+	// Verify ReloadState picks up on-disk edits
+	rawFile, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte(strings.Replace(string(rawFile), "us-central1", "asia-northeast1", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := svc.ReloadState()
+	if err != nil {
+		t.Fatalf("ReloadState failed: %v", err)
+	}
+	if reloaded.MCPConfig.GoogleCloudLocation != "asia-northeast1" {
+		t.Fatalf("expected ReloadState location asia-northeast1, got %q", reloaded.MCPConfig.GoogleCloudLocation)
+	}
+
+	// Verify ReloadState fails fast on corrupt JSON
+	if err := os.WriteFile(statePath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReloadState(); err == nil {
+		t.Fatalf("expected ReloadState to fail fast on corrupt JSON")
+	}
+}

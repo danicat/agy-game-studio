@@ -137,6 +137,7 @@ func TestMCPServerDiscoveryAndTools(t *testing.T) {
 		"playtest_get_state",
 		"playtest_build",
 		"playtest_set_preferences",
+		"playtest_reload_mcp",
 		"playtest_fs_info",
 		"playtest_fs_list",
 	}
@@ -833,5 +834,193 @@ func TestPlaytestBuildEmitsProgressNotifications(t *testing.T) {
 	}
 	if progressEvents[0].ProgressToken != "build-tok-1" || progressEvents[len(progressEvents)-1].Progress != 100 {
 		t.Fatalf("unexpected progress events: %+v", progressEvents)
+	}
+}
+
+func TestMCPConfigSettingsAndReload(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GCP_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_CLOUD_REGION",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GOOGLE_GEMINI_BASE_URL",
+		"GOOGLE_VERTEX_BASE_URL",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "nonexistent_adc.json"))
+
+	session, svc := connectInMemoryMCP(t)
+
+	// 1. Save MCP config with API key via playtest_reload_mcp and ensure secret is never echoed back.
+	const secretKey = "super-secret-settings-key-12345"
+	reloadRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "playtest_reload_mcp",
+		Arguments: map[string]any{
+			"authMode":            "apikey",
+			"googleCloudProject":  "my-game-gcp-proj",
+			"googleCloudLocation": "us-central1",
+			"geminiApiKey":        secretKey,
+		},
+	})
+	if err != nil {
+		t.Fatalf("playtest_reload_mcp failed: %v", err)
+	}
+	rawReloadJSON, _ := json.Marshal(reloadRes)
+	if strings.Contains(string(rawReloadJSON), secretKey) {
+		t.Fatalf("playtest_reload_mcp leaked raw geminiApiKey in response: %s", string(rawReloadJSON))
+	}
+	reloaded := decodeStructured[PlaytestStateOutput](t, reloadRes)
+	if reloaded.ReloadedAt == "" {
+		t.Fatalf("expected non-empty reloadedAt timestamp")
+	}
+	if reloaded.MCPConfig.AuthMode != "apikey" ||
+		reloaded.MCPConfig.GoogleCloudProject != "my-game-gcp-proj" ||
+		reloaded.MCPConfig.GoogleCloudLocation != "us-central1" ||
+		!reloaded.MCPConfig.HasGeminiAPIKey {
+		t.Fatalf("unexpected MCPConfig after reload: %+v", reloaded.MCPConfig)
+	}
+	if !reloaded.EnvStatus.GenAIConfigured || reloaded.EnvStatus.GenAIMode != "Gemini API key" {
+		t.Fatalf("expected Gemini API key configured from Settings, got %+v", reloaded.EnvStatus)
+	}
+
+	// 2. Verify playtest_get_state and playtest_set_preferences also never leak the secret key.
+	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "playtest_get_state",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("playtest_get_state failed: %v", err)
+	}
+	if raw, _ := json.Marshal(getRes); strings.Contains(string(raw), secretKey) {
+		t.Fatalf("playtest_get_state leaked raw geminiApiKey: %s", string(raw))
+	}
+
+	prefRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "playtest_set_preferences",
+		Arguments: map[string]any{
+			"googleCloudLocation": "europe-west4",
+		},
+	})
+	if err != nil {
+		t.Fatalf("playtest_set_preferences failed: %v", err)
+	}
+	if raw, _ := json.Marshal(prefRes); strings.Contains(string(raw), secretKey) {
+		t.Fatalf("playtest_set_preferences leaked raw geminiApiKey: %s", string(raw))
+	}
+	prefView := decodeStructured[playtest.PersistedStateView](t, prefRes)
+	if prefView.MCPConfig.GoogleCloudLocation != "europe-west4" || !prefView.MCPConfig.HasGeminiAPIKey {
+		t.Fatalf("unexpected PersistedStateView: %+v", prefView)
+	}
+
+	// 3. Verify image_generate authenticates using the Settings-stored API key (with empty env vars).
+	var sawAPIKeyHeader string
+	pngBytes := makeMinimalPNG(t, 4, 4)
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAPIKeyHeader = r.Header.Get("x-goog-api-key")
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "generateContent") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{
+					map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{
+								map[string]any{
+									"inlineData": map[string]any{
+										"mimeType": "image/png",
+										"data":     base64.StdEncoding.EncodeToString(pngBytes),
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "inter-settings-key",
+			"status": "completed",
+			"steps": []any{
+				map[string]any{
+					"type": "model_output",
+					"content": []any{
+						map[string]any{
+							"type":      "image",
+							"data":      base64.StdEncoding.EncodeToString(pngBytes),
+							"mime_type": "image/png",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer apiSrv.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", apiSrv.URL)
+
+	outImg := filepath.Join(t.TempDir(), "settings_auth.png")
+	imgRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "image_generate",
+		Arguments: map[string]any{
+			"prompt":  "pixel sword",
+			"outPath": outImg,
+		},
+	})
+	if err != nil {
+		t.Fatalf("image_generate with Settings API key failed: %v", err)
+	}
+	if imgRes.IsError {
+		t.Fatalf("expected image_generate success, got error: %s", callToolErrorText(t, imgRes))
+	}
+	if sawAPIKeyHeader != secretKey {
+		t.Fatalf("expected x-goog-api-key=%q from Settings, got %q", secretKey, sawAPIKeyHeader)
+	}
+
+	// 4. External edits to playtest-state.json are picked up by playtest_reload_mcp({}).
+	statePath := filepath.Join(svc.DataDir(), "playtest-state.json")
+	rawOnDisk, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read playtest-state.json: %v", err)
+	}
+	updatedOnDisk := strings.Replace(string(rawOnDisk), "my-game-gcp-proj", "disk-edited-proj", 1)
+	if err := os.WriteFile(statePath, []byte(updatedOnDisk), 0o600); err != nil {
+		t.Fatalf("write playtest-state.json: %v", err)
+	}
+
+	diskReloadRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "playtest_reload_mcp",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("playtest_reload_mcp({}) failed: %v", err)
+	}
+	diskReloaded := decodeStructured[PlaytestStateOutput](t, diskReloadRes)
+	if diskReloaded.MCPConfig.GoogleCloudProject != "disk-edited-proj" {
+		t.Fatalf("expected playtest_reload_mcp to reload disk edit, got %+v", diskReloaded.MCPConfig)
+	}
+
+	// 5. Clearing the API key updates HasGeminiAPIKey and EnvStatus immediately.
+	clearRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "playtest_reload_mcp",
+		Arguments: map[string]any{
+			"clearGeminiApiKey": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("playtest_reload_mcp(clearGeminiApiKey) failed: %v", err)
+	}
+	cleared := decodeStructured[PlaytestStateOutput](t, clearRes)
+	if cleared.MCPConfig.HasGeminiAPIKey {
+		t.Fatalf("expected HasGeminiAPIKey=false after clearing")
+	}
+	if cleared.EnvStatus.GenAIConfigured || cleared.EnvStatus.GenAIMode != "Missing API key" {
+		t.Fatalf("expected Missing API key status in forced apikey mode, got %+v", cleared.EnvStatus)
 	}
 }

@@ -784,3 +784,53 @@ func TestVerifyWAVFormat(t *testing.T) {
 		t.Fatal("expected garbage bytes to fail")
 	}
 }
+
+func TestResolveRuntimeAuthWithSettingsOverrides(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Settings API key works when env is completely empty and reports Settings source.
+	clearAuthEnv(t)
+	st := InspectAuthStatusWithOptions(ctx, AuthOptions{
+		AuthMode: "auto",
+		APIKey:   "settings-api-key",
+	})
+	if !st.Configured || st.Mode != "Gemini API key" || !strings.Contains(st.Detail, "Game Studio Settings") {
+		t.Fatalf("expected configured Settings API key, got %+v", st)
+	}
+	if strings.Contains(st.Detail, "settings-api-key") {
+		t.Fatalf("AuthStatus.Detail must never leak raw API key: %q", st.Detail)
+	}
+
+	// 2. Explicit apikey mode without any key fails fast with Missing API key status.
+	clearAuthEnv(t)
+	stMissingKey := InspectAuthStatusWithOptions(ctx, AuthOptions{
+		AuthMode: "apikey",
+	})
+	if stMissingKey.Configured || stMissingKey.Mode != "Missing API key" {
+		t.Fatalf("expected Missing API key status, got %+v", stMissingKey)
+	}
+
+	// 3. Explicit apikey mode overrides Vertex AI env vars when a key is present.
+	clearAuthEnv(t)
+	t.Setenv("GOOGLE_GENAI_USE_ENTERPRISE", "true")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "env-proj")
+	res := resolveRuntimeAuth(ctx, AuthOptions{
+		AuthMode: "apikey",
+		APIKey:   "override-key",
+	})
+	if res.err != nil || res.useEnterprise || res.apiKey != "override-key" {
+		t.Fatalf("expected apikey mode to override enterprise env, got %+v", res)
+	}
+
+	// 4. Settings Project + Location in auto mode selects Vertex AI over env API key.
+	clearAuthEnv(t)
+	t.Setenv("GEMINI_API_KEY", "env-key")
+	resVertex := resolveRuntimeAuth(ctx, AuthOptions{
+		AuthMode: "auto",
+		Project:  "settings-gcp-project",
+		Location: "us-west1",
+	})
+	if !resVertex.useEnterprise || resVertex.project != "settings-gcp-project" || resVertex.location != "us-west1" {
+		t.Fatalf("expected Settings project/location to select Vertex AI with us-west1, got %+v", resVertex)
+	}
+}

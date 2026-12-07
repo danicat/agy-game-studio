@@ -1408,6 +1408,111 @@ dialog.studio-dialog::backdrop {
   gap: 8px;
 }
 
+.settings-tabs-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--ui-outline-subtle);
+  background-color: var(--ui-surface);
+  flex-shrink: 0;
+}
+
+.settings-tab-btn {
+  height: 30px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ui-fg-secondary);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.settings-tab-btn:hover {
+  color: var(--ui-fg);
+}
+
+.settings-tab-btn[aria-selected="true"] {
+  color: var(--ui-accent);
+  border-bottom-color: var(--ui-accent);
+}
+
+.settings-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-tab-panel[hidden] {
+  display: none;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ui-fg);
+}
+
+.settings-field-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ui-fg);
+}
+
+.settings-text-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-outline);
+  background-color: var(--ui-surface-lowest);
+  color: var(--ui-fg);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.settings-text-input.mono {
+  font-family: var(--ui-font-mono);
+  font-size: 11.5px;
+}
+
+.settings-text-input:focus {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ui-accent) 22%, transparent);
+}
+
+.settings-text-input::placeholder {
+  color: var(--ui-fg-muted);
+  font-family: var(--ui-font-sans);
+  font-size: 11.5px;
+}
+
+.settings-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-secret-row .settings-text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-mcp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 .settings-section-title {
   font-size: 10.5px;
   font-weight: 700;

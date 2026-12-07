@@ -153,19 +153,21 @@ type OpenPlaytestOutput struct {
 // PlaytestGetStateInput defines arguments for the app-only playtest_get_state tool.
 type PlaytestGetStateInput struct{}
 
-// PlaytestStateOutput delivers current Playtest state, read-only env diagnostics, and loopback capture upload credentials strictly to the MCP App UI.
+// PlaytestStateOutput delivers current Playtest state, MCP configuration (sanitized), env diagnostics, and loopback capture upload credentials strictly to the MCP App UI.
 type PlaytestStateOutput struct {
-	Workspace        string             `json:"workspace"`
-	Pkg              string             `json:"pkg"`
-	Packages         []string           `json:"packages"`
-	HasGoMod         bool               `json:"hasGoMod"`
-	Muted            bool               `json:"muted"`
-	DvrDurationSec   int                `json:"dvrDurationSec"`
-	Theme            string             `json:"theme"`
-	RunnerOrigin     string             `json:"runnerOrigin"`
-	CaptureUploadURL string             `json:"captureUploadUrl"`
-	UploadToken      string             `json:"uploadToken"`
-	EnvStatus        playtest.EnvStatus `json:"envStatus"`
+	Workspace        string                 `json:"workspace"`
+	Pkg              string                 `json:"pkg"`
+	Packages         []string               `json:"packages"`
+	HasGoMod         bool                   `json:"hasGoMod"`
+	Muted            bool                   `json:"muted"`
+	DvrDurationSec   int                    `json:"dvrDurationSec"`
+	Theme            string                 `json:"theme"`
+	RunnerOrigin     string                 `json:"runnerOrigin"`
+	CaptureUploadURL string                 `json:"captureUploadUrl"`
+	UploadToken      string                 `json:"uploadToken"`
+	EnvStatus        playtest.EnvStatus     `json:"envStatus"`
+	MCPConfig        playtest.MCPConfigView `json:"mcpConfig"`
+	ReloadedAt       string                 `json:"reloadedAt,omitempty"`
 }
 
 // PlaytestBuildInput defines arguments for the app-only playtest_build tool.
@@ -176,11 +178,25 @@ type PlaytestBuildInput struct {
 
 // PlaytestSetPreferencesInput defines arguments for the app-only playtest_set_preferences tool.
 type PlaytestSetPreferencesInput struct {
-	Workspace      *string `json:"workspace,omitempty" jsonschema:"Active Go project workspace path"`
-	Pkg            *string `json:"pkg,omitempty" jsonschema:"Active Go main package relative path"`
-	Muted          *bool   `json:"muted,omitempty" jsonschema:"Game audio mute preference"`
-	DvrDurationSec *int    `json:"dvrDurationSec,omitempty" jsonschema:"DVR video buffer duration in seconds (5 to 120, default 30)"`
-	Theme          *string `json:"theme,omitempty" jsonschema:"UI appearance preference (host, light, or dark)"`
+	Workspace           *string `json:"workspace,omitempty" jsonschema:"Active Go project workspace path"`
+	Pkg                 *string `json:"pkg,omitempty" jsonschema:"Active Go main package relative path"`
+	Muted               *bool   `json:"muted,omitempty" jsonschema:"Game audio mute preference"`
+	DvrDurationSec      *int    `json:"dvrDurationSec,omitempty" jsonschema:"DVR video buffer duration in seconds (5 to 120, default 30)"`
+	Theme               *string `json:"theme,omitempty" jsonschema:"UI appearance preference (host, light, or dark)"`
+	AuthMode            *string `json:"authMode,omitempty" jsonschema:"MCP AI auth mode override (auto, vertex, or apikey)"`
+	GoogleCloudProject  *string `json:"googleCloudProject,omitempty" jsonschema:"Google Cloud Project ID override for Vertex AI media generation"`
+	GoogleCloudLocation *string `json:"googleCloudLocation,omitempty" jsonschema:"Google Cloud region override for Vertex AI media generation (e.g. global, us-central1)"`
+	GeminiAPIKey        *string `json:"geminiApiKey,omitempty" jsonschema:"Optional Gemini Developer API key saved privately in plugin state"`
+	ClearGeminiAPIKey   *bool   `json:"clearGeminiApiKey,omitempty" jsonschema:"When true, clears any saved Gemini API key from plugin state"`
+}
+
+// PlaytestReloadMCPInput defines arguments for the app-only playtest_reload_mcp tool.
+type PlaytestReloadMCPInput struct {
+	AuthMode            *string `json:"authMode,omitempty" jsonschema:"Optional MCP AI auth mode override (auto, vertex, or apikey) to save before reloading"`
+	GoogleCloudProject  *string `json:"googleCloudProject,omitempty" jsonschema:"Optional Google Cloud Project ID override to save before reloading"`
+	GoogleCloudLocation *string `json:"googleCloudLocation,omitempty" jsonschema:"Optional Google Cloud region override to save before reloading"`
+	GeminiAPIKey        *string `json:"geminiApiKey,omitempty" jsonschema:"Optional Gemini Developer API key to save privately before reloading"`
+	ClearGeminiAPIKey   *bool   `json:"clearGeminiApiKey,omitempty" jsonschema:"When true, clears any saved Gemini API key before reloading"`
 }
 
 // PlaytestFsInfoInput defines arguments for the app-only playtest_fs_info tool.
@@ -321,13 +337,13 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 		Name:        "image_generate",
 		Description: "Generate or edit game images, character sheets, parallax planes, and chroma-key sprite strips using Google Nano Banana models",
 		Meta:        modelOnlyMeta,
-	}, handleImageGenerate)
+	}, makeImageGenerateHandler(playtestSvc))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "music_generate",
 		Description: "Generate 44.1 kHz stereo songs, instrumental tracks, and soundtracks using Google Lyria 3 models",
 		Meta:        modelOnlyMeta,
-	}, handleMusicGenerate)
+	}, makeMusicGenerateHandler(playtestSvc))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "open_playtest",
@@ -350,9 +366,15 @@ func NewServer(playtestSvc *playtest.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "playtest_set_preferences",
-		Description: "App-only: eagerly persist active Playtest workspace, package, audio mute, and DVR duration state",
+		Description: "App-only: eagerly persist active Playtest workspace, package, audio mute, DVR duration, theme, and MCP server config state",
 		Meta:        appOnlyMeta,
 	}, makePlaytestSetPreferencesHandler(playtestSvc))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "playtest_reload_mcp",
+		Description: "App-only: save optional MCP config changes, reload persisted state from disk, and re-verify AI credentials and Go toolchain",
+		Meta:        appOnlyMeta,
+	}, makePlaytestReloadMCPHandler(playtestSvc))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "playtest_fs_info",
@@ -519,49 +541,63 @@ func reportToolProgress(ctx context.Context, req *mcp.CallToolRequest, progress,
 	})
 }
 
-func handleImageGenerate(ctx context.Context, req *mcp.CallToolRequest, in ImageGenerateInput) (*mcp.CallToolResult, media.ImageGenerateReport, error) {
-	reportToolProgress(ctx, req, 0, 2, "Generating image with Nano Banana...")
-	rep, err := media.GenerateImage(ctx, media.ImageOptions{
-		Prompt:        in.Prompt,
-		Model:         in.Model,
-		AspectRatio:   in.AspectRatio,
-		Resolution:    in.Resolution,
-		APIMode:       in.APIMode,
-		InputImages:   in.InputImages,
-		ThinkingLevel: in.ThinkingLevel,
-		Search:        in.Search,
-		ImageSearch:   in.ImageSearch,
-		OutPath:       in.OutPath,
-		Auth: media.AuthOptions{
-			Enterprise: in.Enterprise,
-		},
-	})
-	if err != nil {
-		return nil, media.ImageGenerateReport{GroundingSources: make([]string, 0)}, err
+func mcpAuthOptions(svc *playtest.Service, enterprise bool) media.AuthOptions {
+	if svc == nil {
+		return media.AuthOptions{Enterprise: enterprise}
 	}
-	reportToolProgress(ctx, req, 2, 2, "Image generation complete")
-	return nil, rep, nil
+	cfg := svc.GetState().MCPConfig
+	return media.AuthOptions{
+		Enterprise: enterprise,
+		AuthMode:   cfg.AuthMode,
+		Project:    cfg.GoogleCloudProject,
+		Location:   cfg.GoogleCloudLocation,
+		APIKey:     cfg.GeminiAPIKey,
+	}
 }
 
-func handleMusicGenerate(ctx context.Context, req *mcp.CallToolRequest, in MusicGenerateInput) (*mcp.CallToolResult, media.MusicGenerateReport, error) {
-	reportToolProgress(ctx, req, 0, 2, "Generating music with Lyria...")
-	rep, err := media.GenerateMusic(ctx, media.MusicOptions{
-		Prompt:        in.Prompt,
-		Model:         in.Model,
-		Format:        in.Format,
-		APIMode:       in.APIMode,
-		InputImages:   in.InputImages,
-		OutPath:       in.OutPath,
-		OutLyricsPath: in.OutLyricsPath,
-		Auth: media.AuthOptions{
-			Enterprise: in.Enterprise,
-		},
-	})
-	if err != nil {
-		return nil, media.MusicGenerateReport{}, err
+func makeImageGenerateHandler(svc *playtest.Service) mcp.ToolHandlerFor[ImageGenerateInput, media.ImageGenerateReport] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in ImageGenerateInput) (*mcp.CallToolResult, media.ImageGenerateReport, error) {
+		reportToolProgress(ctx, req, 0, 2, "Generating image with Nano Banana...")
+		rep, err := media.GenerateImage(ctx, media.ImageOptions{
+			Prompt:        in.Prompt,
+			Model:         in.Model,
+			AspectRatio:   in.AspectRatio,
+			Resolution:    in.Resolution,
+			APIMode:       in.APIMode,
+			InputImages:   in.InputImages,
+			ThinkingLevel: in.ThinkingLevel,
+			Search:        in.Search,
+			ImageSearch:   in.ImageSearch,
+			OutPath:       in.OutPath,
+			Auth:          mcpAuthOptions(svc, in.Enterprise),
+		})
+		if err != nil {
+			return nil, media.ImageGenerateReport{GroundingSources: make([]string, 0)}, err
+		}
+		reportToolProgress(ctx, req, 2, 2, "Image generation complete")
+		return nil, rep, nil
 	}
-	reportToolProgress(ctx, req, 2, 2, "Music generation complete")
-	return nil, rep, nil
+}
+
+func makeMusicGenerateHandler(svc *playtest.Service) mcp.ToolHandlerFor[MusicGenerateInput, media.MusicGenerateReport] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in MusicGenerateInput) (*mcp.CallToolResult, media.MusicGenerateReport, error) {
+		reportToolProgress(ctx, req, 0, 2, "Generating music with Lyria...")
+		rep, err := media.GenerateMusic(ctx, media.MusicOptions{
+			Prompt:        in.Prompt,
+			Model:         in.Model,
+			Format:        in.Format,
+			APIMode:       in.APIMode,
+			InputImages:   in.InputImages,
+			OutPath:       in.OutPath,
+			OutLyricsPath: in.OutLyricsPath,
+			Auth:          mcpAuthOptions(svc, in.Enterprise),
+		})
+		if err != nil {
+			return nil, media.MusicGenerateReport{}, err
+		}
+		reportToolProgress(ctx, req, 2, 2, "Music generation complete")
+		return nil, rep, nil
+	}
 }
 
 func resolveStoredWorkspace(svc *playtest.Service, st playtest.PersistedState, reqPkg string) (playtest.WorkspaceInfo, bool) {
@@ -633,37 +669,48 @@ func makeOpenPlaytestHandler(svc *playtest.Service) mcp.ToolHandlerFor[OpenPlayt
 	}
 }
 
+func buildPlaytestStateOutput(ctx context.Context, svc *playtest.Service, st playtest.PersistedState, reloadedAt string) PlaytestStateOutput {
+	authSt := media.InspectAuthStatusWithOptions(ctx, media.AuthOptions{
+		AuthMode: st.MCPConfig.AuthMode,
+		Project:  st.MCPConfig.GoogleCloudProject,
+		Location: st.MCPConfig.GoogleCloudLocation,
+		APIKey:   st.MCPConfig.GeminiAPIKey,
+	})
+	goToolchain, wasmReady := playtest.InspectGoToolchain(ctx)
+	out := PlaytestStateOutput{
+		Pkg:              ".",
+		Packages:         []string{"."},
+		Muted:            st.Muted,
+		DvrDurationSec:   playtest.ClampDvrDurationSec(st.DvrDurationSec),
+		Theme:            playtest.NormalizeTheme(st.Theme),
+		RunnerOrigin:     svc.Origin(),
+		CaptureUploadURL: svc.CaptureUploadURL(),
+		UploadToken:      svc.Token(),
+		EnvStatus: playtest.EnvStatus{
+			GenAIMode:       authSt.Mode,
+			GenAIConfigured: authSt.Configured,
+			GenAIDetail:     authSt.Detail,
+			GoToolchain:     goToolchain,
+			WasmReady:       wasmReady,
+		},
+		MCPConfig:  st.MCPConfig.Sanitized(),
+		ReloadedAt: reloadedAt,
+	}
+
+	if info, ok := resolveStoredWorkspace(svc, st, ""); ok {
+		out.Workspace = info.Workspace
+		out.Pkg = info.Pkg
+		out.Packages = info.Packages
+		out.HasGoMod = info.HasGoMod
+	}
+
+	return out
+}
+
 func makePlaytestGetStateHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestGetStateInput, PlaytestStateOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, _ PlaytestGetStateInput) (*mcp.CallToolResult, PlaytestStateOutput, error) {
 		st := svc.GetState()
-		authSt := media.InspectAuthStatus(ctx)
-		goToolchain, wasmReady := playtest.InspectGoToolchain(ctx)
-		out := PlaytestStateOutput{
-			Pkg:              ".",
-			Packages:         []string{"."},
-			Muted:            st.Muted,
-			DvrDurationSec:   playtest.ClampDvrDurationSec(st.DvrDurationSec),
-			Theme:            playtest.NormalizeTheme(st.Theme),
-			RunnerOrigin:     svc.Origin(),
-			CaptureUploadURL: svc.CaptureUploadURL(),
-			UploadToken:      svc.Token(),
-			EnvStatus: playtest.EnvStatus{
-				GenAIMode:       authSt.Mode,
-				GenAIConfigured: authSt.Configured,
-				GenAIDetail:     authSt.Detail,
-				GoToolchain:     goToolchain,
-				WasmReady:       wasmReady,
-			},
-		}
-
-		if info, ok := resolveStoredWorkspace(svc, st, ""); ok {
-			out.Workspace = info.Workspace
-			out.Pkg = info.Pkg
-			out.Packages = info.Packages
-			out.HasGoMod = info.HasGoMod
-		}
-
-		return nil, out, nil
+		return nil, buildPlaytestStateOutput(ctx, svc, st, ""), nil
 	}
 }
 
@@ -707,13 +754,45 @@ func makePlaytestBuildHandler(svc *playtest.Service) mcp.ToolHandlerFor[Playtest
 	}
 }
 
-func makePlaytestSetPreferencesHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestSetPreferencesInput, playtest.PersistedState] {
-	return func(_ context.Context, _ *mcp.CallToolRequest, in PlaytestSetPreferencesInput) (*mcp.CallToolResult, playtest.PersistedState, error) {
-		st, err := svc.UpdatePreferences(in.Workspace, in.Pkg, in.Muted, in.DvrDurationSec, in.Theme)
-		if err != nil {
-			return nil, playtest.PersistedState{}, err
+func makePlaytestSetPreferencesHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestSetPreferencesInput, playtest.PersistedStateView] {
+	return func(_ context.Context, _ *mcp.CallToolRequest, in PlaytestSetPreferencesInput) (*mcp.CallToolResult, playtest.PersistedStateView, error) {
+		var mcpUpd *playtest.MCPConfigUpdate
+		if in.AuthMode != nil || in.GoogleCloudProject != nil || in.GoogleCloudLocation != nil || in.GeminiAPIKey != nil || in.ClearGeminiAPIKey != nil {
+			mcpUpd = &playtest.MCPConfigUpdate{
+				AuthMode:            in.AuthMode,
+				GoogleCloudProject:  in.GoogleCloudProject,
+				GoogleCloudLocation: in.GoogleCloudLocation,
+				GeminiAPIKey:        in.GeminiAPIKey,
+				ClearGeminiAPIKey:   in.ClearGeminiAPIKey,
+			}
 		}
-		return nil, st, nil
+		st, err := svc.UpdateAllPreferences(in.Workspace, in.Pkg, in.Muted, in.DvrDurationSec, in.Theme, mcpUpd)
+		if err != nil {
+			return nil, playtest.PersistedStateView{}, err
+		}
+		return nil, st.Sanitized(), nil
+	}
+}
+
+func makePlaytestReloadMCPHandler(svc *playtest.Service) mcp.ToolHandlerFor[PlaytestReloadMCPInput, PlaytestStateOutput] {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, in PlaytestReloadMCPInput) (*mcp.CallToolResult, PlaytestStateOutput, error) {
+		if in.AuthMode != nil || in.GoogleCloudProject != nil || in.GoogleCloudLocation != nil || in.GeminiAPIKey != nil || in.ClearGeminiAPIKey != nil {
+			if _, err := svc.UpdateMCPConfig(playtest.MCPConfigUpdate{
+				AuthMode:            in.AuthMode,
+				GoogleCloudProject:  in.GoogleCloudProject,
+				GoogleCloudLocation: in.GoogleCloudLocation,
+				GeminiAPIKey:        in.GeminiAPIKey,
+				ClearGeminiAPIKey:   in.ClearGeminiAPIKey,
+			}); err != nil {
+				return nil, PlaytestStateOutput{}, err
+			}
+		}
+		st, err := svc.ReloadState()
+		if err != nil {
+			return nil, PlaytestStateOutput{}, err
+		}
+		reloadedAt := time.Now().UTC().Format(time.RFC3339)
+		return nil, buildPlaytestStateOutput(ctx, svc, st, reloadedAt), nil
 	}
 }
 

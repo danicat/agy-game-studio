@@ -483,3 +483,19 @@ test('UI chrome, modals, and index.html contain zero OS emojis', () => {
     );
   }
 });
+
+test('Settings dialog bundle includes MCP Server configuration panel and reload tool wiring', () => {
+  const appHtmlPath = path.join(repoRoot, 'mcp', 'playtest', 'assets', 'app.html');
+  const html = fs.readFileSync(appHtmlPath, 'utf-8');
+  for (const token of [
+    'MCP Server',
+    'Google Cloud project',
+    'Region',
+    'Gemini API key',
+    'Reload MCP Server',
+    'playtest_reload_mcp',
+  ]) {
+    assert.ok(html.includes(token), `Expected bundled app.html to include ${JSON.stringify(token)}`);
+  }
+  assert.ok(!html.includes('btn-open-mcp-tab'), 'General tab must not duplicate an MCP navigation button');
+});
